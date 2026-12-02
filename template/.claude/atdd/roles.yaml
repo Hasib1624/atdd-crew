@@ -1,0 +1,193 @@
+# Roles and guardrails. Single source for who may do what in this repo's agent workflows.
+# Skills, agent definitions, docs and scripts name a ROLE (operator, orchestrator, worker, reviewer)
+# and point here; they do not restate permissions or list individual agents.
+#
+# The harness cannot tell which role issues a command, so this is policy: the orchestrator
+# enforces it by brief and by checking diffs. Enforced by tooling: the `deny` rules in
+# .claude/settings.json (edits to <paths.acceptanceTests>/.approved.json) and .claude/atdd/scripts/verify-guard.mjs,
+# which refuses `approve-acceptance` without a terminal unless an agent holds the operator seat
+# and the caller is the orchestrator (ATDD_ROLE=orchestrator).
+
+version: 1
+
+roles:
+  operator:
+    who: whoever holds the operator seat (see `assignments`); by default the human owner
+    authority: final
+    may:
+      - decide every gate, question and escalation
+      - give Test approval (gate G7), whole batch or a subset
+      - approve a commit, a frozen DSL/driver/oracle change, a changed criterion
+      - authorize irreversible or outward actions (push, merge, delete, publish, spend)
+      - run the `approve` command (`commands.approve`), with or without --yes
+      - hand the seat to an agent (`assignments`) or delegate verdicts (`delegation`)
+    may_not: []
+
+  orchestrator:
+    who: the skill session that drives a workflow (acceptance-tdd, acceptance-tdd-batch)
+    authority: run the workflow, not decide it
+    may:
+      - brief agents and relay questions, gates and evidence to the operator
+      - run the `approve` command (with ATDD_ROLE=orchestrator when no terminal; the guard allows that only while an agent holds the operator seat, otherwise the human runs it from a terminal) after an
+        operator approval, or an approval from an agent holding that delegation; add --yes only when the listing is exactly the batch's
+        tests, pending.json and the approved DSL/driver/oracle diffs
+      - write <paths.acceptanceTests>/pending.json before approval
+      - change story status and the board
+      - commit once per criterion once the operator approves the commit
+      - create worktrees; run tests, guard, typecheck and lint
+      - record decisions under `## Implementation notes`
+    may_not:
+      - write tests or product code
+      - approve without an operator approval
+      - push
+      - merge into the base branch while another agent has uncommitted work there
+
+  worker:
+    who: a subagent briefed to produce something (tests, code, a plan, a story, conventions)
+    authority: produce work inside its scope
+    may:
+      - work only inside its scope (see `worker_scopes`)
+      - ask the orchestrator a question or raise a gate
+    may_not:
+      - review or sign off its own work
+      - run the `approve` command
+      - edit frozen files (<paths.acceptanceTests>/.approved.json, approved tests, DSL, drivers, oracle)
+        unless its scope grants it and the operator approved the change
+      - reword, add or drop an acceptance criterion
+      - change story status or the board
+      - push, merge, delete, publish or spend
+
+  reviewer:
+    who: a subagent briefed to judge work a worker produced (plan review, test review, verification)
+    authority: give a verdict; never change the work it judges
+    verdicts: [APPROVE, REJECT, ANSWER, ESCALATE]
+    may:
+      - read the repo and run read-only commands (git diff/log/status, the `guard` command, tests)
+      - run probes in a temp dir outside the repo
+      - write only its own notes or memory (see `reviewer_scopes`)
+    may_not:
+      - change the repo
+      - produce the work it reviews
+      - run the `approve` command
+      - reword, add or drop an acceptance criterion
+      - push, merge, delete, publish or spend
+      - treat silence or missing evidence as approval
+
+# Applies to every role.
+never:
+  - edit <paths.acceptanceTests>/.approved.json by hand (denied in .claude/settings.json)
+  - push, unless the operator asks for it in that moment
+  - weaken a frozen test
+  - edit a test to match the implementation
+
+# A role is per task, not per agent definition: the orchestrator states the role in each brief,
+# and no agent reviews its own work. `by` names the agent definition in .claude/agents/ that
+# normally takes the scope; write scopes below only say where that role may write.
+worker_scopes:
+  acceptance_tests:
+    by: qa
+    writes: [paths.acceptanceTests, paths.dsl, test fixtures, temp-dir probes outside the repo]
+    not: [product code, approved tests, paths.oracle files, pending.json]
+  production_code:
+    by: dev
+    writes: [production code, unit and integration tests for its plan step, "### dev notes"]
+    not: [paths.acceptanceTests, paths.dsl]
+  plans:
+    by: dev-planner
+    writes: [story "## Plan"]
+    not: [code]
+  conventions:
+    by: framework-expert
+    writes: [paths.conventions]
+    not: [application code]
+  requirements:
+    by: product
+    writes: [paths.stories, paths.requirements]
+    not: [code]
+
+reviewer_scopes:
+  plan_and_diff_review:
+    by: framework-expert
+    reviews: [plans, diffs for framework usage]
+    writes: []
+  verification:
+    by: qa
+    reviews: [a finished story or batch against the spec]
+    writes: [temp-dir probes outside the repo]
+  test_approval:
+    by: operator
+    reviews: [red acceptance tests (gate G7), gates, questions]
+    writes: [its own memory]
+    holds: operator delegation (see `delegation`)
+
+# Named bundles: one actor holding more than one role in the same run. Only the bundles listed
+# here are allowed; any other mix is forbidden. A bundle gets the union of its roles' `may`,
+# minus every `may_not` that any member role carries and the `never` list, except where
+# `lifts` says otherwise. Rules in `rules` always apply.
+combined:
+  operator_orchestrator:
+    roles: [operator, orchestrator]
+    when: the operator drives the workflow themselves, with no orchestrator session
+    lifts: [orchestrator may_not "approve without an operator approval"]
+    rules:
+      - still brief workers and reviewers; still write no tests or product code
+      - record the approval under `## Implementation notes` as "approved by operator"
+
+  worker_reviewer:
+    roles: [worker, reviewer]
+    when: one agent definition serves both roles in a run (qa writes tests, then verifies a story)
+    rules:
+      - never on the same artifact: the worker that produced it cannot review it
+      - the reviewing pass is a separate brief, ideally a separate invocation
+      - the orchestrator names each role in its brief and checks the artifacts differ
+
+  orchestrator_reviewer:
+    roles: [orchestrator, reviewer]
+    when: the orchestrator checks evidence itself (regression, guard, hash re-checks)
+    rules:
+      - read-only checks only; never a verdict on a worker's work that needs judgement
+        (Test approval goes to the operator or the delegated reviewer)
+
+  forbidden:
+    - operator + worker: the operator does not produce agent work inside a run
+    - orchestrator + worker: the orchestrator writes no tests or product code
+    - operator + reviewer: a reviewer holds the operator's authority only through `delegation` or `assignments`
+    - any bundle that lets one actor both produce and approve the same artifact
+
+# Who sits in each seat. The operator is a seat, not a person: the holder lives in
+# .claude/atdd/operator-seat.json (machine-read by the guard script, so it is JSON, not here):
+#   { "holder": "human" | "agent", "agent": "<agent definition>" }
+# With holder "agent" the named agent replaces the human, with the full operator role and the
+# guardrails below. Switch by editing that file; nothing else in the skills or agents changes,
+# because they all say "operator". The orchestrator reads it at the start of a run and sends
+# every gate, question and approval to the holder.
+# Approval is enforced by the script: without a terminal, approve-acceptance runs only when an
+# agent holds the seat AND the caller sets ATDD_ROLE=orchestrator; every approval is appended
+# to .claude/atdd/approvals.log (when, by which role, files). Workers and reviewers never set it.
+assignments:
+  operator:
+    seat_file: .claude/atdd/operator-seat.json
+    when_agent:
+      authority: the full operator role, minus `human_only`
+      human_only:            # stay with the human even when an agent holds the seat
+        - push
+        - merge into the base branch
+        - delete (files, branches, worktrees)
+        - publish
+        - spend
+        - change the seat file or .claude/settings.json
+      record: 'under `## Implementation notes` as "approved by <agent> (operator)"'
+      escalate_to: human   # anything in human_only, or no basis in memory/docs
+      memory: the agent keeps its own memory of operator decisions and updates it on each human correction
+
+# The operator may hand decision-making to a reviewer; execution stays with the orchestrator.
+delegation:
+  operator_to_reviewer:
+    by: operator
+    covers:
+      attended: [Test approval verdicts, answers to gates and questions]
+      unattended: [the above, plus escalation categories]
+    excludes: [push, delete, publish, spend, rewording a criterion, anything contradicting its memory]
+    unattended_when: the operator said they are away; the orchestrator says so in its brief
+    record: 'under `## Implementation notes` as "approved by operator agent (delegate)"'
+    escalate_to: operator

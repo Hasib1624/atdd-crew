@@ -1,0 +1,31 @@
+{
+  "project": { "name": "My Project", "description": "" },
+  "operator": { "name": "the operator" },
+  "paths": {
+    "stories": "docs/stories",
+    "requirements": "docs/requirements",
+    "criteria": "",
+    "conventions": "docs/architecture/conventions.md",
+    "acceptanceTests": "tests/acceptance",
+    "dsl": "tests/acceptance/dsl",
+    "oracle": [],
+    "frozen": [],
+    "waivers": "tests/waivers.json"
+  },
+  "commands": {
+    "test": "npm test",
+    "acceptance": "npm run test:acceptance",
+    "acceptancePending": "",
+    "ui": "",
+    "typecheck": "",
+    "lint": "",
+    "guard": "node .claude/atdd/scripts/verify-guard.mjs check",
+    "approve": "node .claude/atdd/scripts/verify-guard.mjs approve-acceptance"
+  },
+  "guard": {
+    "scanDirs": ["tests", "src"],
+    "testFile": "\\.(test|spec)\\.[cm]?[jt]sx?$",
+    "codeFile": "\\.[cm]?[jt]sx?$",
+    "defaultTimeoutMs": 60000
+  }
+}

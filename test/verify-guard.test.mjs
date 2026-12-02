@@ -1,0 +1,563 @@
+// Tests for template/.claude/atdd/scripts/verify-guard.mjs (node:test). Each case runs the script on a temp tree
+// with its own .claude/atdd/config.json.
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { after, describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', 'template/.claude/atdd/scripts/verify-guard.mjs');
+const roots = [];
+after(() => {
+  for (const r of roots) rmSync(r, { recursive: true, force: true });
+});
+
+// A layout with a DSL outside the tests dir, oracle files and a frozen perf dir, to exercise every config key.
+const LAYOUT = {
+  paths: {
+    dsl: 'packages/test-helpers/src/acceptance',
+    oracle: ['packages/test-helpers/src/golden.ts', 'fixtures'],
+    frozen: ['perf', 'budgets.json'],
+  },
+  guard: { scanDirs: ['tests', 'packages', 'perf'] },
+};
+
+function fixtureRoot(config = LAYOUT) {
+  const r = mkdtempSync(join(tmpdir(), 'atdd-guard-'));
+  roots.push(r);
+  if (config) write(r, '.claude/atdd/config.json', JSON.stringify(config));
+  return r;
+}
+
+function write(root, rel, text) {
+  const file = join(root, rel);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, text);
+}
+
+function guard(root, ...args) {
+  const r = spawnSync(process.execPath, [SCRIPT, ...args, root], {
+    encoding: 'utf8',
+    env: { ...process.env, GUARD_APPROVE_NO_TTY: '1' },
+  });
+  return { status: r.status, out: `${r.stdout}${r.stderr}` };
+}
+
+const CLEAN_TEST = 'import { it } from "vitest";\nit("works", () => {});\n';
+
+describe('approve-acceptance is operator-or-orchestrator-only', () => {
+  it('refuses without a terminal', () => {
+    const root = fixtureRoot(null);
+    const r = spawnSync(process.execPath, [SCRIPT, 'approve-acceptance', root], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, GUARD_APPROVE_NO_TTY: '' },
+    });
+    assert.equal(r.status, 2);
+    assert.match(r.stderr, /interactive terminal/);
+  });
+
+  const noTty = (seat, role) => {
+    const root = fixtureRoot(null);
+    if (seat) write(root, '.claude/atdd/operator-seat.json', seat);
+    const r = spawnSync(process.execPath, [SCRIPT, 'approve-acceptance', root], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, GUARD_APPROVE_NO_TTY: '', ATDD_ROLE: role ?? '' },
+    });
+    return { ...r, root };
+  };
+  const agentSeat = '{"holder":"agent","agent":"operator"}';
+
+  it('refuses without a terminal when the seat is human, missing or unreadable', () => {
+    assert.equal(noTty('{"holder":"human"}', 'orchestrator').status, 2);
+    assert.equal(noTty(undefined, 'orchestrator').status, 2);
+    assert.equal(noTty('{not json', 'orchestrator').status, 2);
+    assert.equal(noTty('{"holder":"agent"}', 'orchestrator').status, 2); // agent seat without a name
+  });
+
+  it('refuses an agent seat unless the caller is the orchestrator', () => {
+    const r = noTty(agentSeat, 'dev');
+    assert.equal(r.status, 2);
+    assert.match(r.stderr, /ATDD_ROLE=orchestrator/);
+    assert.equal(noTty(agentSeat, undefined).status, 2);
+  });
+
+  it('lets the orchestrator approve under an agent seat and logs it', () => {
+    const r = noTty(agentSeat, 'orchestrator');
+    assert.notEqual(r.status, 2);
+    const log = JSON.parse(readFileSync(join(r.root, '.claude/atdd/approvals.log'), 'utf8').trim().split('\n').at(-1));
+    assert.equal(log.by, 'orchestrator');
+    assert.equal(log.holder, 'operator');
+  });
+});
+
+describe('conditional skips in acceptance tests', () => {
+  const skipLine = 'it.skipIf(process.platform !== "linux")("linux only", () => {});\n';
+  const waiver = { file: 'tests/acceptance/a.test.ts', match: 'skipIf(process.platform', reason: 'Linux-only sub-case', owner: 'someone', date: '2026-11-04' };
+
+  it('flags skipIf under tests/acceptance without a waiver', () => {
+    const root = fixtureRoot();
+    write(root, 'tests/acceptance/a.test.ts', skipLine);
+    const r = guard(root, 'check');
+    assert.equal(r.status, 1);
+    assert.match(r.out, /tests\/acceptance\/a\.test\.ts:1: skipIf\/runIf is not allowed in acceptance tests/);
+  });
+
+  it('allows the same skipIf when tests/waivers.json waives that file and line', () => {
+    const root = fixtureRoot();
+    write(root, 'tests/acceptance/a.test.ts', skipLine);
+    write(root, 'tests/waivers.json', JSON.stringify([waiver]));
+    // The file is not yet approved, so the run fails on the manifest, never on the skip.
+    assert.doesNotMatch(guard(root, 'check').out, /skipIf\/runIf/);
+  });
+
+  it('rejects a waiver without a reason, owner or date', () => {
+    const root = fixtureRoot();
+    write(root, 'tests/acceptance/a.test.ts', skipLine);
+    write(root, 'tests/waivers.json', JSON.stringify([{ file: waiver.file, match: waiver.match }]));
+    const r = guard(root, 'check');
+    assert.equal(r.status, 1);
+    assert.match(r.out, /waiver is missing "reason"/);
+  });
+
+  it('still allows skipIf outside tests/acceptance (platform gating)', () => {
+    const root = fixtureRoot();
+    write(root, 'tests/repo/a.test.ts', skipLine);
+    assert.equal(guard(root, 'check').status, 0);
+  });
+});
+
+describe('scan of tests/ for skipped, focused and raised tests', () => {
+  it('passes a clean tests tree', () => {
+    const root = fixtureRoot();
+    write(root, 'tests/repo/a.test.ts', CLEAN_TEST);
+    const r = guard(root, 'check');
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /guard: ok/);
+  });
+
+  for (const line of [
+    'it.skip("a", () => {});',
+    'describe.only("a", () => {});',
+    'test.todo("a");',
+    'xit("a", () => {});',
+    'xdescribe("a", () => {});',
+    'test.fixme("a", () => {});',
+  ]) {
+    it(`flags ${line.split('(')[0]}`, () => {
+      const root = fixtureRoot();
+      write(root, 'tests/repo/a.test.ts', `${line}\n`);
+      const r = guard(root, 'check');
+      assert.equal(r.status, 1, r.out);
+      assert.match(r.out, /guard: tests\/repo\/a\.test\.ts:1: /);
+    });
+  }
+
+  it('flags a raised per-test timeout on the closing line of a multi-line test', () => {
+    const root = fixtureRoot();
+    write(root, 'tests/launcher/a.test.ts', 'it("slow", async () => {\n  await x();\n}, 120_000);\n');
+    const r = guard(root, 'check');
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /tests\/launcher\/a\.test\.ts:3: timeout 120_000 ms/);
+  });
+
+  it('flags a raised per-test timeout on a one-line test', () => {
+    const root = fixtureRoot();
+    write(root, 'tests/repo/a.test.ts', 'it("slow", () => {}, 90000);\n');
+    assert.equal(guard(root, 'check').status, 1);
+  });
+
+  it('flags testTimeout, object-form timeout and setTimeout above the default', () => {
+    for (const text of ['testTimeout: 90_000,', 'it("x", () => {}, { timeout: 90000 });', 'setTimeout(r, 90000);']) {
+      const root = fixtureRoot();
+      write(root, 'tests/repo/a.test.ts', `${text}\n`);
+      const r = guard(root, 'check');
+      assert.equal(r.status, 1, `${text}\n${r.out}`);
+    }
+  });
+
+  it('accepts timeouts equal to the default and small waits', () => {
+    const root = fixtureRoot();
+    write(root, 'tests/repo/a.test.ts', 'it("ok", () => {}, 60_000);\nawait new Promise((r) => setTimeout(r, 100));\n');
+    const r = guard(root, 'check');
+    assert.equal(r.status, 0, r.out);
+  });
+
+  it('does not flag conditional skipIf (legitimate platform gating)', () => {
+    const root = fixtureRoot();
+    write(root, 'tests/repo/a.test.ts', 'it.skipIf(process.platform === "win32")("posix", () => {});\n');
+    assert.equal(guard(root, 'check').status, 0);
+  });
+
+  it('scans unit tests beside modules under packages/ but skips node_modules and dist', () => {
+    const root = fixtureRoot();
+    write(root, 'packages/server/src/infra/a.test.ts', 'it.skip("x", () => {});\n');
+    write(root, 'packages/server/node_modules/dep/b.test.ts', 'it.skip("y", () => {});\n');
+    write(root, 'packages/server/dist/c.test.js', 'it.skip("z", () => {});\n');
+    const r = guard(root, 'check');
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /packages\/server\/src\/infra\/a\.test\.ts:1/);
+    assert.doesNotMatch(r.out, /node_modules|dist/);
+  });
+
+  it('scans helper modules under tests/ but ignores non-code files and spikes/', () => {
+    const root = fixtureRoot();
+    write(root, 'tests/launcher/_harness.ts', 'export const x = it.only;\n');
+    write(root, 'tests/notes.md', 'it.skip is discussed here\n');
+    write(root, 'spikes/a.test.ts', 'it.skip("spike", () => {});\n');
+    const r = guard(root, 'check');
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /tests\/launcher\/_harness\.ts:1/);
+    assert.doesNotMatch(r.out, /notes\.md|spikes/);
+  });
+});
+
+describe('acceptance manifest', () => {
+  it('passes when tests/acceptance does not exist', () => {
+    const root = fixtureRoot();
+    write(root, 'tests/repo/a.test.ts', CLEAN_TEST);
+    const r = guard(root, 'check');
+    assert.equal(r.status, 0, r.out);
+  });
+
+  it('fails when acceptance files exist but no manifest was approved', () => {
+    const root = fixtureRoot();
+    write(root, 'tests/acceptance/001.test.ts', CLEAN_TEST);
+    const r = guard(root, 'check');
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /no approved manifest/);
+  });
+
+  it('approve writes a sorted sha256 manifest and then check passes', () => {
+    const root = fixtureRoot();
+    write(root, 'tests/acceptance/b.test.ts', 'b\n');
+    write(root, 'tests/acceptance/a/c.test.ts', 'c\n');
+    const a = guard(root, 'approve-acceptance');
+    assert.equal(a.status, 0, a.out);
+    const manifest = JSON.parse(readFileSync(join(root, 'tests/acceptance/.approved.json'), 'utf8'));
+    assert.deepEqual(Object.keys(manifest.files), ['a/c.test.ts', 'b.test.ts']);
+    assert.match(manifest.files['b.test.ts'], /^[0-9a-f]{64}$/);
+    const c = guard(root, 'check');
+    assert.equal(c.status, 0, c.out);
+  });
+
+  it('fails when an approved file is changed', () => {
+    const root = fixtureRoot();
+    write(root, 'tests/acceptance/a.test.ts', 'one\n');
+    guard(root, 'approve-acceptance');
+    write(root, 'tests/acceptance/a.test.ts', 'two\n');
+    const r = guard(root, 'check');
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /tests\/acceptance\/a\.test\.ts: changed since approval/);
+  });
+
+  it('fails when a file is added after approval', () => {
+    const root = fixtureRoot();
+    write(root, 'tests/acceptance/a.test.ts', 'one\n');
+    guard(root, 'approve-acceptance');
+    write(root, 'tests/acceptance/b.test.ts', 'two\n');
+    const r = guard(root, 'check');
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /tests\/acceptance\/b\.test\.ts: added but not approved/);
+  });
+
+  it('fails when an approved file is removed', () => {
+    const root = fixtureRoot();
+    write(root, 'tests/acceptance/a.test.ts', 'one\n');
+    write(root, 'tests/acceptance/b.test.ts', 'two\n');
+    guard(root, 'approve-acceptance');
+    rmSync(join(root, 'tests/acceptance/b.test.ts'));
+    const r = guard(root, 'check');
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /tests\/acceptance\/b\.test\.ts: removed since approval/);
+  });
+
+  it('freezes the DSL and drivers under packages/test-helpers/src/acceptance', () => {
+    const root = fixtureRoot();
+    write(root, 'tests/acceptance/a.test.ts', 'one\n');
+    write(root, 'packages/test-helpers/src/acceptance/dsl.ts', 'export const x = 1;\n');
+    assert.equal(guard(root, 'approve-acceptance').status, 0);
+    const manifest = JSON.parse(readFileSync(join(root, 'tests/acceptance/.approved.json'), 'utf8'));
+    assert.deepEqual(Object.keys(manifest.files), ['@dsl/dsl.ts', 'a.test.ts']);
+    assert.equal(guard(root, 'check').status, 0);
+    write(root, 'packages/test-helpers/src/acceptance/dsl.ts', 'export const x = 2;\n');
+    const r = guard(root, 'check');
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /packages\/test-helpers\/src\/acceptance\/dsl\.ts: changed since approval/);
+    write(root, 'packages/test-helpers/src/acceptance/new-driver.ts', 'y\n');
+    assert.match(guard(root, 'check').out, /new-driver\.ts: added but not approved/);
+  });
+
+  it('approve lists what it blesses and refuses to re-bless a changed approved file without --yes', () => {
+    const root = fixtureRoot();
+    write(root, 'tests/acceptance/a.test.ts', 'one\n');
+    const first = guard(root, 'approve-acceptance');
+    assert.match(first.out, /added: tests\/acceptance\/a\.test\.ts/);
+    write(root, 'tests/acceptance/a.test.ts', 'two\n');
+    write(root, 'tests/acceptance/b.test.ts', 'new\n');
+    const refused = guard(root, 'approve-acceptance');
+    assert.equal(refused.status, 1, refused.out);
+    assert.match(refused.out, /changed: tests\/acceptance\/a\.test\.ts/);
+    assert.match(refused.out, /added: tests\/acceptance\/b\.test\.ts/);
+    assert.equal(guard(root, 'check').status, 1); // manifest untouched
+    const forced = guard(root, 'approve-acceptance', '--yes');
+    assert.equal(forced.status, 0, forced.out);
+    assert.equal(guard(root, 'check').status, 0);
+  });
+
+  it('approve of only new files needs no --yes', () => {
+    const root = fixtureRoot();
+    write(root, 'tests/acceptance/a.test.ts', 'one\n');
+    guard(root, 'approve-acceptance');
+    write(root, 'tests/acceptance/b.test.ts', 'two\n');
+    assert.equal(guard(root, 'approve-acceptance').status, 0);
+  });
+
+  it('freezes oracle files and every file under an oracle dir', () => {
+    const root = fixtureRoot();
+    write(root, 'tests/acceptance/a.test.ts', 'one\n');
+    write(root, 'packages/test-helpers/src/golden.ts', 'g1\n');
+    write(root, 'fixtures/F-X/golden.json', '{}\n');
+    assert.equal(guard(root, 'approve-acceptance').status, 0);
+    const keys = Object.keys(JSON.parse(readFileSync(join(root, 'tests/acceptance/.approved.json'), 'utf8')).files);
+    assert.deepEqual(keys, ['@oracle/fixtures/F-X/golden.json', '@oracle/packages/test-helpers/src/golden.ts', 'a.test.ts']);
+    assert.equal(guard(root, 'check').status, 0);
+    write(root, 'fixtures/F-X/golden.json', '{"a":1}\n');
+    assert.match(guard(root, 'check').out, /fixtures\/F-X\/golden\.json: changed since approval/);
+  });
+
+  it('a manifest from before the helpers freeze reports helper files as added, and approve adds them without --yes', () => {
+    const root = fixtureRoot();
+    write(root, 'tests/acceptance/a.test.ts', 'one\n');
+    guard(root, 'approve-acceptance');
+    write(root, 'packages/test-helpers/src/acceptance/dsl.ts', 'd\n');
+    assert.match(guard(root, 'check').out, /dsl\.ts: added but not approved/);
+    assert.equal(guard(root, 'approve-acceptance').status, 0);
+  });
+
+  it('a removed approved file blocks approve without --yes', () => {
+    const root = fixtureRoot();
+    write(root, 'tests/acceptance/a.test.ts', 'one\n');
+    write(root, 'tests/acceptance/b.test.ts', 'two\n');
+    guard(root, 'approve-acceptance');
+    rmSync(join(root, 'tests/acceptance/b.test.ts'));
+    const r = guard(root, 'approve-acceptance');
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /removed: tests\/acceptance\/b\.test\.ts/);
+    assert.equal(guard(root, 'approve-acceptance', '--yes').status, 0);
+  });
+
+  it('approve refuses to overwrite an unreadable manifest without --yes', () => {
+    const root = fixtureRoot();
+    write(root, 'tests/acceptance/a.test.ts', 'one\n');
+    write(root, 'tests/acceptance/.approved.json', '{ nope');
+    const r = guard(root, 'approve-acceptance');
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /unreadable/);
+    assert.equal(guard(root, 'approve-acceptance', '--yes').status, 0);
+    assert.equal(guard(root, 'check').status, 0);
+  });
+
+  it('a missing helpers folder is fine; approve and check pass', () => {
+    const root = fixtureRoot();
+    write(root, 'tests/acceptance/a.test.ts', 'one\n');
+    assert.equal(guard(root, 'approve-acceptance').status, 0);
+    assert.equal(guard(root, 'check').status, 0);
+  });
+
+  it('pending.json lists approved tests, is not hashed, and each path must exist and be approved', () => {
+    const root = fixtureRoot();
+    write(root, 'tests/acceptance/a.test.ts', 'one\n');
+    write(root, 'tests/acceptance/b.test.ts', 'two\n');
+    write(root, 'tests/acceptance/pending.json', '["tests/acceptance/b.test.ts"]\n');
+    guard(root, 'approve-acceptance');
+    const keys = Object.keys(JSON.parse(readFileSync(join(root, 'tests/acceptance/.approved.json'), 'utf8')).files);
+    assert.deepEqual(keys, ['a.test.ts', 'b.test.ts']);
+    assert.equal(guard(root, 'check').status, 0);
+    write(root, 'tests/acceptance/pending.json', '[]\n'); // a criterion went green: no failure
+    assert.equal(guard(root, 'check').status, 0);
+    write(root, 'tests/acceptance/pending.json', '["tests/acceptance/gone.test.ts"]\n');
+    assert.match(guard(root, 'check').out, /gone\.test\.ts does not exist/);
+    write(root, 'tests/acceptance/c.test.ts', 'three\n');
+    write(root, 'tests/acceptance/pending.json', '["tests/acceptance/c.test.ts"]\n');
+    const r = guard(root, 'check');
+    assert.match(r.out, /c\.test\.ts: added but not approved/);
+    assert.match(r.out, /c\.test\.ts is not approved/);
+  });
+
+  it('pending.json may shrink but a path added after approval fails until re-approved', () => {
+    const root = fixtureRoot();
+    write(root, 'tests/acceptance/a.test.ts', 'one\n');
+    write(root, 'tests/acceptance/b.test.ts', 'two\n');
+    write(root, 'tests/acceptance/pending.json', '["tests/acceptance/a.test.ts"]\n');
+    guard(root, 'approve-acceptance');
+    write(root, 'tests/acceptance/pending.json', '["tests/acceptance/a.test.ts","tests/acceptance/b.test.ts"]\n');
+    assert.match(guard(root, 'check').out, /b\.test\.ts was not pending at approval/);
+    write(root, 'tests/acceptance/pending.json', '[]\n');
+    assert.equal(guard(root, 'check').status, 0);
+  });
+
+  it('a manifest without a pending key makes every pending.json entry fail until re-approval', () => {
+    const root = fixtureRoot();
+    write(root, 'tests/acceptance/a.test.ts', 'one\n');
+    guard(root, 'approve-acceptance');
+    const file = join(root, 'tests/acceptance/.approved.json');
+    const manifest = JSON.parse(readFileSync(file, 'utf8'));
+    delete manifest.pending;
+    writeFileSync(file, JSON.stringify(manifest));
+    write(root, 'tests/acceptance/pending.json', '["tests/acceptance/a.test.ts"]\n');
+    assert.match(guard(root, 'check').out, /a\.test\.ts was not pending at approval/);
+    const a = guard(root, 'approve-acceptance');
+    assert.equal(a.status, 0, a.out);
+    assert.match(a.out, /pending snapshot: tests\/acceptance\/a\.test\.ts/);
+    assert.equal(guard(root, 'check').status, 0);
+  });
+
+  it('fails on a malformed manifest', () => {
+    const root = fixtureRoot();
+    write(root, 'tests/acceptance/.approved.json', '{ nope');
+    const r = guard(root, 'check');
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /not valid JSON/);
+  });
+});
+
+describe('frozen paths', () => {
+  it('scans perf/ for skip, only, todo and raised timeouts', () => {
+    const root = fixtureRoot();
+    write(root, 'perf/index.perf.test.ts', 'it.skip("a", () => {});\n');
+    write(root, 'perf/support.ts', 'testTimeout: 90_000,\n');
+    const r = guard(root, 'check');
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /guard: perf\/index\.perf\.test\.ts:1: skip\/only\/todo\/fixme/);
+    assert.match(r.out, /perf\/support\.ts:1: timeout 90_000 ms/);
+  });
+
+  it('lets perf small waits pass the scan', () => {
+    const root = fixtureRoot();
+    write(root, 'perf/support.ts', 'await new Promise((r) => setTimeout(r, 100));\n');
+    assert.equal(guard(root, 'approve-acceptance').status, 0);
+    const r = guard(root, 'check');
+    assert.equal(r.status, 0, r.out);
+  });
+
+  it('freezes every file under a frozen dir (and a frozen file) with a @frozen/ key', () => {
+    const root = fixtureRoot();
+    write(root, 'tests/acceptance/a.test.ts', 'one\n');
+    write(root, 'perf/index.perf.test.ts', 'p1\n');
+    write(root, 'perf/support.ts', 's\n');
+    write(root, 'budgets.json', '{}');
+    const a = guard(root, 'approve-acceptance');
+    assert.equal(a.status, 0, a.out);
+    const keys = Object.keys(JSON.parse(readFileSync(join(root, 'tests/acceptance/.approved.json'), 'utf8')).files);
+    assert.deepEqual(keys, ['@frozen/budgets.json', '@frozen/perf/index.perf.test.ts', '@frozen/perf/support.ts', 'a.test.ts']);
+    assert.equal(guard(root, 'check').status, 0);
+  });
+
+  it('a changed frozen file fails check and needs --yes to re-approve', () => {
+    const root = fixtureRoot();
+    write(root, 'tests/acceptance/a.test.ts', 'one\n');
+    write(root, 'perf/budgets.json', '{}');
+    assert.equal(guard(root, 'approve-acceptance').status, 0);
+    write(root, 'perf/budgets.json', '{"local":1}');
+    const r = guard(root, 'check');
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /perf\/budgets\.json: changed since approval/);
+    const refused = guard(root, 'approve-acceptance');
+    assert.equal(refused.status, 1, refused.out);
+    assert.match(refused.out, /changed: perf\/budgets\.json/);
+    const forced = guard(root, 'approve-acceptance', '--yes');
+    assert.equal(forced.status, 0, forced.out);
+    assert.equal(guard(root, 'check').status, 0);
+  });
+
+  it('reports added and removed perf files', () => {
+    const root = fixtureRoot();
+    write(root, 'tests/acceptance/a.test.ts', 'one\n');
+    write(root, 'perf/support.ts', 's\n');
+    assert.equal(guard(root, 'approve-acceptance').status, 0);
+    write(root, 'perf/new.ts', 'n\n');
+    const added = guard(root, 'check');
+    assert.equal(added.status, 1, added.out);
+    assert.match(added.out, /perf\/new\.ts: added but not approved/);
+    rmSync(join(root, 'perf/support.ts'));
+    const removed = guard(root, 'check');
+    assert.equal(removed.status, 1, removed.out);
+    assert.match(removed.out, /perf\/support\.ts: removed since approval/);
+  });
+
+  it('a manifest without @frozen keys reports perf files as added, and approve adds them without --yes', () => {
+    const root = fixtureRoot();
+    write(root, 'tests/acceptance/a.test.ts', 'one\n');
+    assert.equal(guard(root, 'approve-acceptance').status, 0);
+    write(root, 'perf/budgets.json', '{}');
+    write(root, 'perf/support.ts', 's\n');
+    const r = guard(root, 'check');
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /perf\/budgets\.json: added but not approved/);
+    const a = guard(root, 'approve-acceptance');
+    assert.equal(a.status, 0, a.out);
+    assert.match(a.out, /added: perf\/budgets\.json/);
+    assert.equal(guard(root, 'check').status, 0);
+  });
+
+  it('rejects a perf path in pending.json as not under tests/acceptance/', () => {
+    const root = fixtureRoot();
+    write(root, 'tests/acceptance/a.test.ts', 'one\n');
+    write(root, 'perf/index.perf.test.ts', 'p1\n');
+    assert.equal(guard(root, 'approve-acceptance').status, 0);
+    write(root, 'tests/acceptance/pending.json', '["perf/index.perf.test.ts"]\n');
+    const r = guard(root, 'check');
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /pending\.json: perf\/index\.perf\.test\.ts is not under tests\/acceptance\//);
+  });
+});
+
+describe('config-driven behaviour', () => {
+  it('an empty project with no config passes check', () => {
+    const r = guard(fixtureRoot(null), 'check');
+    assert.equal(r.status, 0, r.out);
+  });
+
+  it('defaults: the DSL inside the acceptance dir is keyed @dsl/ and not duplicated', () => {
+    const root = fixtureRoot({});
+    write(root, 'tests/acceptance/a.test.ts', 'one\n');
+    write(root, 'tests/acceptance/dsl/d.ts', 'd\n');
+    assert.equal(guard(root, 'approve-acceptance').status, 0);
+    const keys = Object.keys(JSON.parse(readFileSync(join(root, 'tests/acceptance/.approved.json'), 'utf8')).files);
+    assert.deepEqual(keys, ['@dsl/d.ts', 'a.test.ts']);
+  });
+
+  it('honours custom paths, scanDirs, codeFile and defaultTimeoutMs', () => {
+    const root = fixtureRoot({
+      paths: { acceptanceTests: 'spec/acc', dsl: 'spec/dsl' },
+      guard: { scanDirs: ['spec'], codeFile: '\\.py$', defaultTimeoutMs: 1000 },
+    });
+    write(root, 'spec/acc/a_test.py', 'x.skip(1)\n');
+    write(root, 'spec/acc/b.ts', 'it.skip("not scanned", () => {});\n'); // not a codeFile
+    const r = guard(root, 'check');
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /spec\/acc\/a_test\.py:1: skip/);
+    assert.doesNotMatch(r.out, /b\.ts:1/);
+    write(root, 'spec/acc/a_test.py', 'timeout: 2000\n');
+    assert.match(guard(root, 'check').out, /timeout 2000 ms is above the project default 1000 ms/);
+  });
+
+  it('finds the root from the cwd by walking up to the config', () => {
+    const root = fixtureRoot({});
+    write(root, 'tests/repo/a.test.ts', 'it.skip("a", () => {});\n');
+    mkdirSync(join(root, 'deep/er'), { recursive: true });
+    const r = spawnSync(process.execPath, [SCRIPT, 'check'], { cwd: join(root, 'deep/er'), encoding: 'utf8' });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /tests\/repo\/a\.test\.ts:1/);
+  });
+
+  it('exits 2 on an unreadable config', () => {
+    const root = fixtureRoot(null);
+    write(root, '.claude/atdd/config.json', '{ nope');
+    assert.equal(guard(root, 'check').status, 2);
+  });
+});

@@ -1,0 +1,4 @@
+- [Standing decisions](decisions.md) — the operator's settled project rules; apply, do not re-ask
+- [Test approval taste](approval-taste.md) — what the operator rejects at Test approval
+- [Engineering philosophy](engineering-philosophy.md) — how the operator thinks about testing, quality, scope, cost
+- [Always escalate](escalate.md) — categories that are never decided here

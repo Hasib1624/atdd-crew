@@ -1,0 +1,169 @@
+#!/usr/bin/env node
+// atdd-crew installer.
+//   node bin/atdd-crew.mjs init [target-dir] [--force] [--dry-run]
+//   node bin/atdd-crew.mjs doctor [target-dir]
+// Node built-ins only.
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, copyFileSync } from 'node:fs';
+import { dirname, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const TEMPLATE = join(dirname(fileURLToPath(import.meta.url)), '..', 'template');
+const CONFIG = '.claude/atdd/config.json';
+const SEAT = '.claude/atdd/operator-seat.json';
+const SETTINGS = '.claude/settings.json';
+const MEMORY_DIR = '.claude/agent-memory/';
+const PRECOMPACT_COMMAND =
+  'echo "When compacting, keep: current story and criterion status; branch and uncommitted changes; the user\'s decisions and approvals (quoted, with who gave them); open gates and failing tests with their error output; the next step. Drop: file contents, tool logs and exploration that led nowhere. Cite repo files by path."';
+
+const posix = (p) => p.split(sep).join('/');
+const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'));
+
+function walk(dir, out = []) {
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    const p = join(dir, e.name);
+    if (e.isDirectory()) walk(p, out);
+    else if (e.isFile()) out.push(p);
+  }
+  return out;
+}
+
+function targetDir(arg) {
+  const dir = resolve(arg ?? process.cwd());
+  if (!existsSync(dir) || !statSync(dir).isDirectory()) {
+    console.error(`atdd-crew: target directory does not exist: ${dir}`);
+    process.exit(1);
+  }
+  return dir;
+}
+
+/** Adds the deny rules and the PreCompact hook to a settings object without duplicating or dropping anything. */
+function mergeSettings(settings, acceptanceTests) {
+  const out = { ...settings };
+  const deny = [`Edit(${acceptanceTests}/.approved.json)`, `Write(${acceptanceTests}/.approved.json)`];
+  out.permissions = { ...out.permissions };
+  const have = Array.isArray(out.permissions.deny) ? out.permissions.deny : [];
+  out.permissions.deny = [...have, ...deny.filter((d) => !have.includes(d))];
+  out.hooks = { ...out.hooks };
+  const pre = Array.isArray(out.hooks.PreCompact) ? out.hooks.PreCompact : [];
+  const present = pre.some((g) => g?.hooks?.some((h) => h?.command === PRECOMPACT_COMMAND));
+  out.hooks.PreCompact = present ? pre : [...pre, { hooks: [{ type: 'command', command: PRECOMPACT_COMMAND, timeout: 10 }] }];
+  return out;
+}
+
+function init(args) {
+  const force = args.includes('--force');
+  const dry = args.includes('--dry-run');
+  const target = targetDir(args.find((a) => !a.startsWith('--')));
+  const tag = dry ? '[dry-run] ' : '';
+  const copied = [], skipped = [];
+  const settingsFile = join(target, SETTINGS);
+  let current = {};
+  if (existsSync(settingsFile)) {
+    try {
+      current = readJson(settingsFile);
+    } catch (err) {
+      // Checked before copying so a bad settings file leaves the target untouched.
+      console.error(`atdd-crew: ${SETTINGS} is not valid JSON (${err.message}); fix it and rerun. Nothing was changed.`);
+      return 1;
+    }
+  }
+
+  for (const src of walk(TEMPLATE)) {
+    const rel = posix(relative(TEMPLATE, src));
+    const dest = join(target, rel);
+    // Never replaced, even with --force: the user's settings, the seat holder and what the operator agent learned.
+    const isConfig = rel === CONFIG || rel === SEAT || rel.startsWith(MEMORY_DIR);
+    if (existsSync(dest) && (isConfig || !force)) {
+      skipped.push(rel);
+      continue;
+    }
+    copied.push(rel);
+    if (!dry) {
+      mkdirSync(dirname(dest), { recursive: true });
+      copyFileSync(src, dest);
+    }
+  }
+
+  // Settings merge. The deny rule follows the target's own config when it has one.
+  let acceptanceTests = 'tests/acceptance';
+  for (const cfg of [join(target, CONFIG), join(TEMPLATE, CONFIG)]) {
+    try {
+      acceptanceTests = String(readJson(cfg).paths?.acceptanceTests ?? acceptanceTests).replace(/\\/g, '/').replace(/\/+$/, '');
+      break;
+    } catch { /* fall through to the next candidate */ }
+  }
+  const merged = mergeSettings(current, acceptanceTests);
+  const settingsChanged = JSON.stringify(merged) !== JSON.stringify(current);
+  if (settingsChanged && !dry) {
+    mkdirSync(dirname(settingsFile), { recursive: true });
+    writeFileSync(settingsFile, `${JSON.stringify(merged, null, 2)}\n`);
+  }
+
+  for (const f of copied) console.log(`${tag}${force && existsSync(join(target, f)) ? 'wrote' : 'copied'}  ${f}`);
+  for (const f of skipped) console.log(`${tag}skipped ${f} (exists${f === CONFIG ? '; never overwritten' : '; use --force to overwrite'})`);
+  console.log(`${tag}${settingsChanged ? 'merged ' : 'settings unchanged: '}${SETTINGS}`);
+  console.log(`\n${tag}${copied.length} file(s) copied, ${skipped.length} skipped.`);
+  console.log(`
+Next steps:
+  1. Edit ${CONFIG}: project name, paths, commands.
+  2. Make your test runner exclude <acceptanceTests>/pending.json (see the README for a Vitest and a Jest snippet).
+  3. Write a first story in the stories folder (paths.stories), with an "## Acceptance criteria" section.
+  4. In Claude Code, run /acceptance-tdd-batch <story id>.
+  Check the setup any time with: node ${posix(relative(process.cwd(), fileURLToPath(import.meta.url))) || 'bin/atdd-crew.mjs'} doctor ${args.find((a) => !a.startsWith('--')) ?? ''}`.trimEnd());
+  return 0;
+}
+
+function doctor(args) {
+  const target = targetDir(args.find((a) => !a.startsWith('--')));
+  const problems = [];
+  let cfg;
+  try {
+    cfg = readJson(join(target, CONFIG));
+  } catch (err) {
+    problems.push(`${CONFIG}: ${err.code === 'ENOENT' ? 'missing (run init)' : `not valid JSON (${err.message})`}`);
+  }
+  if (cfg) {
+    const p = cfg.paths ?? {};
+    const need = (key, value) => {
+      if (typeof value !== 'string' || !value) problems.push(`config paths.${key}: not set`);
+      else if (!existsSync(join(target, value))) problems.push(`config paths.${key}: ${value} does not exist`);
+    };
+    for (const k of ['stories', 'requirements', 'conventions', 'acceptanceTests', 'dsl']) need(k, p[k]);
+    if (p.criteria) need('criteria', p.criteria);
+    for (const k of ['oracle', 'frozen']) {
+      if (p[k] !== undefined && !Array.isArray(p[k])) problems.push(`config paths.${k}: expected a list`);
+      else for (const e of p[k] ?? []) need(`${k} entry`, e);
+    }
+    for (const k of ['test', 'acceptance', 'guard', 'approve']) {
+      if (typeof cfg.commands?.[k] !== 'string' || !cfg.commands[k].trim()) problems.push(`config commands.${k}: not set`);
+    }
+    for (const k of ['testFile', 'codeFile']) {
+      try { new RegExp(cfg.guard?.[k] ?? ''); } catch { problems.push(`config guard.${k}: not a valid regular expression`); }
+    }
+    if (cfg.guard?.defaultTimeoutMs !== undefined && !(Number(cfg.guard.defaultTimeoutMs) > 0)) problems.push('config guard.defaultTimeoutMs: expected a positive number');
+    if (cfg.guard?.scanDirs !== undefined && !Array.isArray(cfg.guard.scanDirs)) problems.push('config guard.scanDirs: expected a list');
+  }
+  try {
+    const seat = readJson(join(target, SEAT));
+    if (seat?.holder !== 'human' && seat?.holder !== 'agent') problems.push(`${SEAT}: holder must be "human" or "agent"`);
+    else if (seat.holder === 'agent' && (typeof seat.agent !== 'string' || !seat.agent)) problems.push(`${SEAT}: holder "agent" needs an "agent" name`);
+  } catch (err) {
+    problems.push(`${SEAT}: ${err.code === 'ENOENT' ? 'missing (run init)' : `not valid JSON (${err.message})`}`);
+  }
+  if (!existsSync(join(target, '.claude/atdd/scripts/verify-guard.mjs'))) problems.push('.claude/atdd/scripts/verify-guard.mjs: missing (run init)');
+  for (const p of problems) console.log(`problem: ${p}`);
+  if (problems.length === 0) console.log('atdd-crew doctor: ok');
+  return problems.length ? 1 : 0;
+}
+
+const [cmd, ...rest] = process.argv.slice(2);
+const badFlag = rest.find((a) => a.startsWith('-') && !['--force', '--dry-run'].includes(a));
+if (badFlag) {
+  console.error(`atdd-crew: unknown option ${badFlag}`);
+  process.exitCode = 2;
+} else if (cmd === 'init') process.exitCode = init(rest);
+else if (cmd === 'doctor') process.exitCode = doctor(rest);
+else {
+  console.error('usage: atdd-crew <init|doctor> [target-dir] [--force] [--dry-run]');
+  process.exitCode = 2;
+}

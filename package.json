@@ -1,0 +1,11 @@
+{
+  "name": "atdd-crew",
+  "version": "0.1.0",
+  "description": "Acceptance-test-driven development kit for Claude Code: skills, agents and a guard that freezes approved acceptance tests.",
+  "license": "MIT",
+  "type": "module",
+  "bin": { "atdd-crew": "bin/atdd-crew.mjs" },
+  "files": ["bin", "template"],
+  "engines": { "node": ">=20" },
+  "scripts": { "test": "node --test test/*.test.mjs" }
+}
