@@ -48,6 +48,13 @@ describe('init', () => {
     assert.match(r.out, /Next steps/);
   });
 
+  it('names this script in the doctor hint: relative under cwd, absolute from elsewhere', () => {
+    assert.match(cli('init', target(), '--dry-run').out, /Check the setup any time with: node bin\/atdd-crew\.mjs doctor /);
+    const d = target();
+    const r = spawnSync(process.execPath, [BIN, 'init', '.', '--dry-run'], { cwd: d, encoding: 'utf8' });
+    assert.ok(r.stdout.includes(`node ${BIN.split('\\').join('/')} doctor .`), r.stdout);
+  });
+
   it('is idempotent: second run copies nothing and adds no duplicates', () => {
     const d = target();
     cli('init', d);

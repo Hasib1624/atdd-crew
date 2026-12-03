@@ -8,7 +8,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, copyFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const TEMPLATE = join(dirname(fileURLToPath(import.meta.url)), '..', 'template');
@@ -156,6 +156,9 @@ function init(args) {
   for (const f of skipped) console.log(`${tag}skipped ${f} (exists${f === CONFIG ? '; never overwritten' : '; use --force to overwrite'})`);
   console.log(`${tag}${settingsChanged ? 'merged ' : 'settings unchanged: '}${SETTINGS}`);
   console.log(`${tag}CI pinned to atdd-crew@${ref} (${WORKFLOWS}atdd*.yml); that commit must be on GitHub for CI to fetch it.`);
+  // Relative only when this script sits under cwd; a clone elsewhere gets its absolute path, not a ../../.. chain.
+  const selfPath = fileURLToPath(import.meta.url), selfRel = relative(process.cwd(), selfPath);
+  const self = posix(selfRel.startsWith('..') || isAbsolute(selfRel) || selfRel === '' ? selfPath : selfRel);
   console.log(`\n${tag}${copied.length} file(s) copied, ${skipped.length} skipped.`);
   console.log(`
 Next steps:
@@ -163,7 +166,7 @@ Next steps:
   2. Make your test runner exclude <acceptanceTests>/pending.json (see the README for a Vitest and a Jest snippet).
   3. Write a first story in the stories folder (paths.stories), with an "## Acceptance criteria" section.
   4. In Claude Code, run /acceptance-tdd-batch <story id>.
-  Check the setup any time with: node ${posix(relative(process.cwd(), fileURLToPath(import.meta.url))) || 'bin/atdd-crew.mjs'} doctor ${o.positional[0] ?? ''}`.trimEnd());
+  Check the setup any time with: node ${self} doctor ${o.positional[0] ?? ''}`.trimEnd());
   return 0;
 }
 
