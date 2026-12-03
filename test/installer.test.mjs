@@ -88,7 +88,17 @@ describe('init', () => {
     assert.equal(r.status, 1, r.stdout);
     assert.match(r.stderr, /pass --ref/);
     assert.equal(existsSync(join(d, '.claude')), false);
+    assert.equal(run('--dry-run').status, 0, 'a dry run previews without a pin');
+    assert.equal(existsSync(join(d, '.claude')), false);
     assert.equal(run('--ref', 'b'.repeat(40)).status, 0);
+  });
+
+  it('refuses a --ref that is not a plain ref, since it is written into the workflow YAML', () => {
+    const d = target();
+    const r = cli('init', d, '--ref', 'abc\n  injected: true');
+    assert.equal(r.status, 1);
+    assert.match(r.out, /--ref must be/);
+    assert.equal(existsSync(join(d, '.github')), false);
   });
 
   it('pins the GitHub actions to commits, not tags', () => {
@@ -206,6 +216,8 @@ describe('doctor', () => {
     assert.match(r.out, /agent_signers: missing/);
     put(d, '.claude/atdd/allowed_signers', 'me@example.test sk-ssh-ed25519@openssh.com AAAA\n');
     assert.doesNotMatch(cli('doctor', d).out, /security-key/);
+    put(d, '.claude/atdd/operator-seat.json', '{"holder":"human"}');
+    assert.match(cli('doctor', d).out, /no "agent" name; CI cannot protect the operator agent's memory/);
   });
 
   it('exits 1 on a broken config, a missing command and a bad seat', () => {
@@ -337,6 +349,20 @@ describe('verify-commits', () => {
     }
     commit(r, 'drivers/http.ts', false);
     assert.equal(cli('verify-commits', r, '--base', base).status, 1, 'unsigned driver');
+  });
+
+  it('protects the unit tests listed in internal.json at the base', () => {
+    const { r } = signedRepo();
+    put(r, 'tests/acceptance/internal.json', JSON.stringify(['src/round.test.ts']));
+    sh(r, 'git', 'add', '.');
+    sh(r, 'git', 'commit', '-q', '-S', '-m', 'internal list');
+    const base = sh(r, 'git', 'rev-parse', 'HEAD');
+    commit(r, 'src/other.ts', false);
+    assert.equal(cli('verify-commits', r, '--base', base).status, 0, 'an unlisted file');
+    commit(r, 'src/round.test.ts', false);
+    const out = cli('verify-commits', r, '--base', base);
+    assert.equal(out.status, 1);
+    assert.match(out.out, /src\/round\.test\.ts/);
   });
 
   it("requires a signature on the seat agent's memory even while the human sits", () => {

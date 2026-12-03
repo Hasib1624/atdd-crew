@@ -8,7 +8,7 @@
 #     except roles and how they are enforced: nobody through Claude Code edits the seat file, config.json, this file,
 #     .claude/agents/**, the signer lists, the guard's scripts, .claude/settings*.json or .github/workflows/**.
 #     Every other agent edits none of .claude/** or the waivers file, bar its own memory.
-#   - CI (.github/workflows/atdd-trust.yml): the guard from a pinned atdd-crew release, and verify-commits: role
+#   - CI (.github/workflows/atdd-trust.yml): the guard from a pinned atdd-crew commit, and verify-commits: role
 #     changes need a human signature (.claude/atdd/allowed_signers); other protected changes need a human or, while an
 #     agent holds the seat, that agent's signature (.claude/atdd/agent_signers).
 #   - .claude/atdd/scripts/verify-guard.mjs: `approve-acceptance` needs a terminal (the human) unless an agent holds

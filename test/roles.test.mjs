@@ -29,6 +29,7 @@ it('the seat hook, verify-commits and roles.yaml name the same role paths', () =
   const humanOnly = text('template/.claude/atdd/roles.yaml').match(/human_only:[^\n]*\n((?:\s{8,}.*\n)+)/)[1];
   for (const p of fromBin) {
     const short = p.replace(/^\.claude\/(?:atdd\/)?/, '').replace(/\/$/, '');
-    assert.ok(humanOnly.includes(short) || humanOnly.includes(p), `roles.yaml human_only does not name ${p}`);
+    const named = (x) => new RegExp(`(?<![\\w.-])${x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w.-])`).test(humanOnly);
+    assert.ok(named(short) || named(p), `roles.yaml human_only does not name ${p}`);
   }
 });

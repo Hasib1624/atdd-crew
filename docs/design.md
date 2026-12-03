@@ -133,8 +133,11 @@ takes the seat back. The human approves from their own terminal. While it holds 
 human operator may, except change roles or how they are enforced: the seat file, `config.json` (it decides what CI
 protects and runs), `roles.yaml`, `.claude/agents/**`, the signer lists, the guard's scripts, the settings files and
 every file in `.github/workflows/` stay with the human. Three copies of that list (the hook, `verify-commits`,
-`human_only` in `roles.yaml`) are kept in step by `test/roles.test.mjs`. The hook resolves each path against its
-nearest repo root, so a worktree (sibling, or under `.claude/worktrees/`) is protected as its own repo. Other agents and the main session edit none of
+`human_only` in `roles.yaml`) are kept in step by `test/roles.test.mjs`. The hook checks each path against every
+repo root above it (each folder holding the config, and the project), so a decoy `config.json` planted inside
+`.claude/`, `.github/` or `tests/` changes nothing. Inside `<root>/.claude/worktrees/<name>/` only the worktree's own
+root speaks. Shell words are cut at shell punctuation before a worktree path is resolved, and searches (`grep`,
+`git log`) skip the approval check only when nothing in the command can run text. Other agents and the main session edit none of
 `.claude/**` or the waivers file, bar their own memory; `approved.json` and `approvals.log` are written only by the
 approve command. The hook takes the project dir from `CLAUDE_PROJECT_DIR`, resolves symlinks, checks each segment of a
 shell command on its own, and fails closed (its settings entry ends `|| exit 2`).
@@ -154,7 +157,8 @@ command set in config (`test`, `typecheck`, `lint`, `acceptance`).
 
 The guard also hashes config.json, the waivers file, its scripts, `roles.yaml`, the kit's six agents and two skills,
 the seat-hook part of `settings.json`, the npm scripts behind the test commands (followed through the scripts they
-call, with pre/post hooks) and the runner settings in `package.json` (`jest`, `vitest`, ...). Drivers (`paths.drivers`)
+call, with pre/post hooks, whatever flags sit before the script name, and `run-s`/`run-p`/`concurrently`), and the
+runner settings in `package.json` (`jest`, `vitest`, ...); a test command naming a missing script fails the check. Drivers (`paths.drivers`)
 are keyed apart from the DSL; changing one needs `--yes` like any frozen file, since a driver can stub the system. The
 skip scan always covers the acceptance tests, DSL, drivers, oracle and frozen paths, whatever `guard.scanDirs` says. Unit tests of `internal` criteria are frozen
 through `<acceptanceTests>/internal.json`. Acceptance tests may import only the DSL, the oracle and their own folder.
@@ -185,7 +189,10 @@ node bin/atdd-crew.mjs verify-commits [target-dir] (--base <ref> [--head <ref>] 
 - `doctor`: checks config parses, configured paths exist, commands are set, seat file
   valid; prints one line per problem, exit 1 on any.
 - `init --ref <sha>`: pins the CI workflows to that atdd-crew commit (default: the commit of the clone it runs from;
-  not from a clone, e.g. through npx, `init` refuses without `--ref`). Replaces an older seat hook entry.
+  not from a clone, e.g. through npx, `init` refuses without `--ref`, except for `--dry-run`). `--ref` must be a plain
+  ref (it is written into the workflow YAML). From a clone with uncommitted template changes, `init` warns that CI
+  runs HEAD.
+- `doctor` also warns when the seat file has no `agent` name (CI then cannot protect the operator's memory). Replaces an older seat hook entry.
 - `check`: runs the package's own `verify-guard.mjs check --strict` on the target (CI uses this, so a repo cannot
   weaken it).
 - `verify-commits`: see Operator seat above; warns and passes when the base has no `allowed_signers`; `--github` reads

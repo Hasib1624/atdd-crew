@@ -27,10 +27,15 @@ const ROLE_TEXT = /operator-seat|roles\.yaml|allowed_signers|agent_signers|atdd\
 // shortcut: Bash is read as text, so a command that builds a path at run time (variables, a script it wrote) gets past;
 // CI is the backstop. Upgrade to a sandboxed shell if agents must be contained, not just kept honest.
 const WRITE_VERB = /\btee\b|\bsed\s+-i|\bperl\s+-i|\b(?:mv|cp|rm|ln|truncate|chmod|chown|install|dd|touch|mkdir|rsync|unlink|find)\b|writeFile|appendFile|\bnode\s+(?:-e|--eval|-p)|\bpython3?\s+-c|\bgit\s+(?:checkout|restore|reset|apply|stash|mv|rm|clean)\b|\bcd\b|\bpushd\b/;
-// Any output redirect: `>`, `>>`, `>|`, `1>`, `2>>`, `&>`, `&>>`, `3>` (an `exec 3>file`); not `2>&1` (a target of &N).
-const REDIRECT = /(?<![<])(?:\d+|&)?>>?\|?\s*([^\s;&|)]+)/g;
-// A path into a worktree under .claude/ (Claude Code keeps its own in .claude/worktrees/<name>/).
-const IN_WORKTREE = /[^\s'"]*\.claude\/worktrees\/[^\s'"]+/g;
+// Any output redirect: `>`, `>>`, `>|`, `1>`, `2>>`, `&>`, `&>>`, `>&file`, `1<>file`, `3>` (an `exec 3>file`).
+const REDIRECT = /(?:\d+|&)?(?:<>|>&|>>?\|?)\s*([^\s;&|)<>]+)/g;
+// What a redirect writes to, or null for a duplicated or closed descriptor (`2>&1`, `>&-`) and /dev/null.
+const target = (t) => (/^(?:\d+-?|-)$/.test(t) || t === '/dev/null' ? null : t);
+// A path into a worktree under .claude/ (Claude Code keeps its own in .claude/worktrees/<name>/). The token stops at
+// shell punctuation, so `w1/x>file` or `w1/x;{rm,f}` keeps the rest of the command in view.
+const SHELL_WORD = `[^\\s'"<>;&|(){}\`$,]`;
+const IN_WORKTREE = new RegExp(`${SHELL_WORD}*\\.claude\\/worktrees\\/${SHELL_WORD}+`, 'g');
+const WORKTREE_ROOT = /^\.claude\/worktrees\/[^/]+$/;
 
 const block = (why) => {
   process.stderr.write(`atdd seat-hook: ${why}\n`);
@@ -83,10 +88,16 @@ function main(input) {
   // The project dir is authoritative (a subagent's cwd may be /tmp or a worktree); the cwd's own root is checked too.
   const project = process.env.CLAUDE_PROJECT_DIR ? resolve(process.env.CLAUDE_PROJECT_DIR) : findRoot(cwd) ?? resolve(cwd);
   const roots = [...new Set([project, findRoot(cwd)].filter(Boolean).map(real))];
-  // The repo a path belongs to: the nearest root above it (a nested or sibling worktree is its own repo), else roots.
+  // Every root above a path, nearest first: each folder holding the config, and the project. A path is checked
+  // against all of them, so a decoy config planted inside .claude/ or .github/ changes nothing. The one exception is a
+  // worktree at <root>/.claude/worktrees/<name>: inside it, its own root speaks, not the repo it sits in.
   const rootsFor = (abs) => {
-    const near = findRoot(dirname(real(abs)));
-    return near ? [real(near)] : roots;
+    const chain = [];
+    for (let d = dirname(real(abs)); ; d = dirname(d)) {
+      if (existsSync(join(d, CONFIG)) || roots.includes(d)) chain.push(d);
+      if (dirname(d) === d) break;
+    }
+    return chain.filter((r, i) => !chain.slice(0, i).some((inner) => WORKTREE_ROOT.test(relative(r, inner).split(sep).join('/'))));
   };
   const rawSeat = readJson(join(project, SEAT), {});
   const seatAgent = rawSeat?.holder === 'agent' && typeof rawSeat.agent === 'string' && rawSeat.agent ? rawSeat.agent : null;
@@ -126,14 +137,24 @@ function main(input) {
       .replace(/\/(?:\.?\/)+/g, '/')
       .replace(IN_WORKTREE, (tok) => {
         const abs = isAbsolute(tok) ? tok : resolve(cwd, tok);
-        const near = findRoot(dirname(real(abs)));
-        return near && !roots.includes(real(near)) && !forbiddenAbs(abs) ? 'worktree-path' : tok;
+        const near = rootsFor(abs)[0];
+        const inWorktree = Boolean(near) && !roots.includes(near);
+        return inWorktree && !forbiddenAbs(abs) ? 'worktree-path' : tok;
       });
-    // Text that only searches or describes: a quoted commit message with nothing to expand, or a whole command of grep/rg calls.
-    // Anything that can run text as a command (a shell, eval, xargs, $(...)) keeps the full check.
-    const runsText = /\b(?:sh|bash|zsh|dash|eval|xargs|source|exec|node|python3?|perl|env)\b|\$\(|`/.test(command);
-    const said = runsText ? command : command.replace(/(\bgit\s+commit\b[^;&|\n]*?\s-m\s*)(?:'[^']*'|"[^"$`\\]*")/g, "$1''");
-    const searching = !runsText && command.split(/&&|\|\||[;|\n]/).every((seg) => /^\s*(?:grep|egrep|fgrep|rg|ag|git\s+(?:log|show|diff|grep|blame))\b/.test(seg));
+    // Text that only searches or describes: one quoted commit message with nothing to expand, or one grep/rg/git-log
+    // call piped only into read-only filters. Anything that can run text as a command keeps the full check: a shell,
+    // a package runner, $(...), process substitution, $'...', a backslash, or the grep/git options that run a program.
+    const runsText =
+      /\b(?:sh|bash|zsh|dash|eval|xargs|source|exec|node|nodejs|python3?|perl|env|npm|npx|yarn|pnpm|bun|bunx|deno)\b|\$\(|`|[<>]\(|\$'|\\|--pre\b|\s-O|--open-files-in-pager|--ext-diff|--textconv/.test(
+        command,
+      );
+    const said = runsText ? command : command.replace(/^(\s*git\s+commit\b(?:\s+-[\w-]+)*?\s+-m\s*)(?:'[^']*'|"[^"$`\\]*")/, "$1''");
+    const [first, ...filters] = command.split('|');
+    const searching =
+      !runsText &&
+      !/[;&\n]/.test(command) &&
+      /^\s*(?:grep|egrep|fgrep|rg|ag|git\s+(?:log|show|diff|grep|blame))\b/.test(first) &&
+      filters.every((f) => /^\s*(?:head|tail|wc|sort|uniq|less|cut|cat)\b/.test(f));
 
     // Approval: the approve-acceptance word, the configured approve command (any package runner), or any verify-guard
     // call that is not plainly `check`.
@@ -164,7 +185,7 @@ function main(input) {
     // Split on && || ; | and newlines, but not the | of a `>|` redirect.
     for (const segment of command.split(/&&|\|\||(?<!>)\||[;\n]/)) {
       const rest = own && !operator ? segment.replace(own, '') : segment;
-      const targets = [...rest.matchAll(REDIRECT)].map((m) => m[1]).filter((t) => t !== '/dev/null' && !t.startsWith('&'));
+      const targets = [...rest.matchAll(REDIRECT)].map((m) => target(m[1])).filter(Boolean);
       if ((WRITE_VERB.test(rest) && sensitive(rest)) || targets.some(sensitive)) {
         block(`${who} may not change that from the shell: ${operator ? 'roles stay with the human' : `.claude/** and ${waivers} belong to the operator (an agent writes only its own memory)`}`);
       }
@@ -175,7 +196,7 @@ function main(input) {
       if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) return false;
       return Boolean(forbidden(rel) || forbidden(`${rel}/x`));
     });
-    if (inside && (WRITE_VERB.test(command) || [...command.matchAll(REDIRECT)].some((m) => m[1] !== '/dev/null' && !m[1].startsWith('&')))) {
+    if (inside && (WRITE_VERB.test(command) || [...command.matchAll(REDIRECT)].some((m) => target(m[1])))) {
       block(`${who} may not write from inside ${cwd}; it belongs to ${operator ? 'the human' : 'the operator'}`);
     }
     return;

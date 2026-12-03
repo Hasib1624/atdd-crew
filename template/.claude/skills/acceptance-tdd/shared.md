@@ -256,3 +256,4 @@ acceptance tests, DSL, drivers, oracle, frozen files, waivers, `.claude/**`) wit
 - Agent seat: the commit is signed with the operator agent's key from `.claude/atdd/agent_signers`. That signature
   proves only that the commit was made on the operator's machine, not which agent made it.
 - Role paths (see `human_only` in `roles.yaml`, `config.json` among them) need the human's key whoever holds the seat.
+- Git signs with the repo's `user.signingkey`. When the seat moves, the human switches it to the new holder's key.

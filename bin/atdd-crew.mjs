@@ -72,10 +72,14 @@ function mergeSettings(settings) {
 /** The atdd-crew commit to pin CI to: --ref, else this package's git commit when run from a clone, else null. */
 function pinRef(given) {
   if (given) return given;
-  const r = spawnSync('git', ['-C', join(TEMPLATE, '..'), 'rev-parse', 'HEAD'], { encoding: 'utf8' });
-  const inRepo = spawnSync('git', ['-C', join(TEMPLATE, '..'), 'rev-parse', '--show-toplevel'], { encoding: 'utf8' }).stdout.trim();
-  if (r.status === 0 && resolve(inRepo) === resolve(TEMPLATE, '..')) return r.stdout.trim();
-  return null;
+  const pkg = join(TEMPLATE, '..');
+  const r = spawnSync('git', ['-C', pkg, 'rev-parse', 'HEAD'], { encoding: 'utf8' });
+  const inRepo = spawnSync('git', ['-C', pkg, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' }).stdout.trim();
+  if (r.status !== 0 || resolve(inRepo) !== resolve(pkg)) return null;
+  // The pin names HEAD, but the files come from the working tree: say so when they differ.
+  const dirty = spawnSync('git', ['-C', pkg, 'status', '--porcelain', '--', 'template', 'bin'], { encoding: 'utf8' }).stdout.trim();
+  if (dirty) console.log('note: this clone has uncommitted changes in template/ or bin/; CI will run HEAD, not the files being copied.');
+  return r.stdout.trim();
 }
 
 function init(args) {
@@ -83,13 +87,18 @@ function init(args) {
   const force = o.flags.includes('--force');
   const dry = o.flags.includes('--dry-run');
   const target = targetDir(o.positional[0]);
-  const ref = pinRef(o.values.ref);
+  if (o.values.ref !== undefined && !/^[0-9A-Za-z._/-]+$/.test(o.values.ref)) {
+    // It is written into the workflow YAML, so only plain ref characters.
+    console.error(`atdd-crew: --ref must be a commit sha or a plain ref name, not ${JSON.stringify(o.values.ref)}. Nothing was changed.`);
+    return 1;
+  }
+  const ref = pinRef(o.values.ref) ?? (dry ? '<ref>' : null);
   if (!ref) {
     // Installed through npx there is no git commit to read, and a guessed tag may not exist: CI would fail on every PR.
     console.error('atdd-crew: pass --ref <atdd-crew commit sha> to pin CI (e.g. the sha after # in npx github:Hasib1624/atdd-crew#<sha>). Nothing was changed.');
     return 1;
   }
-  if (!/^[0-9a-f]{40}$/.test(ref)) console.log(`note: CI is pinned to "${ref}", a tag that can move; pass --ref <commit sha> to pin a commit.`);
+  if (!/^[0-9a-f]{40}$/.test(ref) && ref !== '<ref>') console.log(`note: CI is pinned to "${ref}", a tag that can move; pass --ref <commit sha> to pin a commit.`);
   const tag = dry ? '[dry-run] ' : '';
   const copied = [], skipped = [];
   const settingsFile = join(target, SETTINGS);
@@ -209,6 +218,7 @@ function doctor(args) {
   try {
     const seat = readJson(join(target, SEAT));
     if (seat?.holder === 'agent' && humans !== null && !signerKeys(AGENT_SIGNERS)?.length) warnings.push(`${AGENT_SIGNERS}: missing; the seat agent's approvals fail CI until it lists the agent's signing key`);
+    if (typeof seat?.agent !== 'string' || !seat.agent) warnings.push(`${SEAT}: no "agent" name; CI cannot protect the operator agent's memory (add "agent": "operator")`);
   } catch {}
   const frozen = Array.isArray(cfg?.paths?.frozen) ? cfg.paths.frozen : [];
   for (const f of readdirSync(target)) {

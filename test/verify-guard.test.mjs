@@ -685,6 +685,25 @@ describe('the guard freezes only what enforces the kit', () => {
     assert.match(r.out, /package\.json#scripts\.preinner: changed since approval/);
     assert.match(r.out, /package\.json#jest: changed since approval/);
   });
+
+  for (const command of ['npm run -s acc', 'npm --prefix . run acc', 'yarn --silent acc', 'pnpm -r run acc', 'npx run-s acc', 'npx concurrently "npm:acc"', 'npx run-p "ac*"']) {
+    it(`freezes the script behind \`${command}\``, () => {
+      const root = fixtureRoot({ commands: { acceptance: command } });
+      write(root, 'package.json', JSON.stringify({ scripts: { acc: 'vitest run' } }));
+      assert.equal(guard(root, 'approve-acceptance').status, 0);
+      write(root, 'package.json', JSON.stringify({ scripts: { acc: 'exit 0' } }));
+      assert.match(guard(root, 'check').out, /package\.json#scripts\.acc: changed since approval/);
+    });
+  }
+
+  it('fails when a test command names a script package.json does not have', () => {
+    const root = fixtureRoot({ commands: { acceptance: 'npm run missing', test: 'npx vitest run' } });
+    write(root, 'package.json', JSON.stringify({ scripts: { acc: 'vitest run' } }));
+    assert.equal(guard(root, 'approve-acceptance').status, 0);
+    const r = guard(root, 'check');
+    assert.match(r.out, /"npm run missing" runs a script that is not in package\.json/);
+    assert.doesNotMatch(r.out, /npx vitest/);
+  });
 });
 
 describe('check --strict (CI)', () => {

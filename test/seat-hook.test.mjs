@@ -170,6 +170,11 @@ describe('ways round the text match that are closed', () => {
       'grep x README.md | sh -c "node .claude/atdd/scripts/verify-guard.mjs approve-acceptance"',
       'git commit -m "$(node .claude/atdd/scripts/verify-guard.mjs approve-acceptance)"',
       "git commit -m 'x' && npm run approve:acceptance",
+      'grep -q x README.md & npm run approve:acceptance -- --yes',
+      'grep -c x <(npm run approve:acceptance -- --yes)',
+      'grep -q x README.md & nodejs .claude/atdd/scripts/verify-guard.mjs approve-acceptance --yes',
+      "git commit -m $'x\\' -m ' ; npm run approve:acceptance -- --yes ; echo ''",
+      'rg --pre ./run.sh approve-acceptance',
       'node .claude/atdd/scripts/verify-guard.mjs approve-$(echo acceptance)',
       'c=acc; node .claude/atdd/scripts/verify-guard.mjs approve-${c}eptance',
       'script -qc "node .claude/atdd/scripts/verify-guard.mjs $(printf approve-acceptance)" /dev/null',
@@ -213,6 +218,9 @@ describe('ways round the text match that are closed', () => {
       'echo x &>> tests/waivers.json',
       'exec 3>.claude/atdd/config.json',
       'echo {} >| .claude/atdd/approved.json',
+      'echo {} >&.claude/atdd/approved.json',
+      'echo x >& tests/waivers.json',
+      'echo x 1<>.claude/atdd/roles.yaml',
     ]) {
       assert.equal(call(root, 'dev', 'Bash', { command }).status, 2, command);
     }
@@ -239,6 +247,38 @@ describe('ways round the text match that are closed', () => {
     assert.equal(call(root, 'dev', 'Bash', { command: 'ln -s .. .claude/worktrees/w2' }).status, 2, 'a new folder beside the worktrees is .claude/');
     symlinkSync('../../..', join(wt, 'up'));
     assert.equal(call(root, 'dev', 'Bash', { command: 'cp a .claude/worktrees/w1/up/.claude/skills/x.md' }).status, 2, 'a symlink out of the worktree');
+  });
+
+  it('ignores a decoy config planted inside .claude/, .github/ or tests/: the outer repo still speaks', () => {
+    const root = repo(AGENT_SEAT);
+    const plant = (dir) => {
+      mkdirSync(join(root, dir, '.claude/atdd'), { recursive: true });
+      writeFileSync(join(root, dir, '.claude/atdd/config.json'), '{}');
+    };
+    plant('.claude');
+    for (const rel of ['.claude/atdd/roles.yaml', '.claude/atdd/operator-seat.json', '.claude/atdd/config.json', '.claude/atdd/scripts/seat-hook.mjs', '.claude/settings.json', '.claude/agents/qa.md']) {
+      assert.equal(call(root, 'operator', 'Write', { file_path: rel, content: 'x' }).status, 2, rel);
+    }
+    mkdirSync(join(root, '.claude/atdd'), { recursive: true });
+    assert.equal(call(root, 'operator', 'Bash', { command: 'rm roles.yaml' }, join(root, '.claude')).status, 2, 'a shell in .claude/');
+    plant('.github');
+    plant('tests');
+    assert.equal(call(root, 'dev', 'Write', { file_path: '.github/workflows/atdd-trust.yml', content: 'x' }).status, 2);
+    assert.equal(call(root, 'dev', 'Write', { file_path: 'tests/waivers.json', content: '[]' }).status, 2);
+  });
+
+  it('keeps the rest of a command in view after a worktree path written without spaces', () => {
+    const root = repo(AGENT_SEAT);
+    const wt = join(root, '.claude/worktrees/w1');
+    mkdirSync(join(wt, '.claude/atdd'), { recursive: true });
+    writeFileSync(join(wt, '.claude/atdd/config.json'), '{}');
+    for (const command of [
+      'cat .claude/worktrees/w1/README.md>.claude/atdd/roles.yaml',
+      'cat .claude/worktrees/w1/README.md>tests/waivers.json',
+      'ls .claude/worktrees/w1/x;{rm,.claude/agents/qa.md}',
+    ]) {
+      assert.equal(call(root, 'dev', 'Bash', { command }).status, 2, command);
+    }
   });
 
   it('blocks a Write through a symlink into .claude/', () => {
@@ -293,6 +333,8 @@ describe('no false blocks on everyday commands', () => {
       "git commit -m 'docs: explain approve-acceptance'",
       'git commit -m "docs: explain approve-acceptance"',
       'git log --grep approve-acceptance',
+      'grep -rn approve-acceptance docs | head -5',
+      'echo x > /dev/null 2>&1 && cat a >&2',
     ]) {
       assert.equal(call(root, undefined, 'Bash', { command }).status, 0, command);
     }

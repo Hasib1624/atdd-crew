@@ -245,32 +245,57 @@ function settingsPart(root) {
 // Test runner settings that can live inside package.json (e.g. jest's testPathIgnorePatterns).
 const RUNNER_KEYS = ['jest', 'vitest', 'mocha', 'ava', 'c8', 'nyc'];
 
-/** The npm scripts the test commands run (`npm test`, `npm run x`, `yarn x`, `pnpm x`), the scripts those call, their
- * pre/post hooks, and the runner settings in package.json: an `exit 0` anywhere in that chain passes everything. */
+// A shell command that runs package scripts: a package manager, or an npm-run-all / concurrently style runner.
+const RUNNER = /\b(?:npm|yarn|pnpm|bun|npx|run-s|run-p|npm-run-all|concurrently)\b/;
+// A command that clearly names a script to run (`npm run x`, `npm test`, `yarn run x`), so finding none is a problem.
+const NAMES_SCRIPT = /\b(?:npm|yarn|pnpm|bun)\b[^;&|\n]*\s(?:run|run-script|test|start)\b/;
+
+/** Script names a command runs: every word of a runner segment that is a key in `scripts` (flags skipped, `npm:`
+ * prefixes and quotes dropped, `x:*` globs expanded), so `npm run -s x`, `npm --prefix . run x`, `yarn --silent x`,
+ * `pnpm -r run x`, `run-s x` and `concurrently "npm:x"` all count. Over-matching only freezes more. */
+function scriptsIn(cmd, scripts) {
+  const names = [];
+  for (const seg of String(cmd ?? '').split(/&&|\|\||[;|\n&]/)) {
+    if (!RUNNER.test(seg)) continue;
+    for (const raw of seg.trim().split(/\s+/)) {
+      const word = raw.replace(/^['"]|['"]$/g, '').replace(/^npm:/, '');
+      if (!word || word.startsWith('-')) continue;
+      if (word.includes('*')) {
+        const glob = new RegExp(`^${word.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')}$`);
+        names.push(...Object.keys(scripts).filter((k) => glob.test(k)));
+      } else if (typeof scripts[word] === 'string') names.push(word);
+    }
+  }
+  return names;
+}
+
+/** The npm scripts the test commands run, the scripts those call, their pre/post hooks, and the runner settings in
+ * package.json: an `exit 0` anywhere in that chain passes everything. `unresolved` lists commands that name a script
+ * the guard cannot find (it would freeze nothing behind them). */
 function runnerScripts(root, commands) {
   let pkg;
   try {
     pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
   } catch {
-    return {};
+    return { hashes: {}, unresolved: [] };
   }
   const scripts = pkg.scripts && typeof pkg.scripts === 'object' ? pkg.scripts : {};
-  const out = {};
+  const hashes = {};
   const seen = new Set();
   const follow = (cmd) => {
-    for (const m of String(cmd ?? '').matchAll(/\b(?:npm|yarn|pnpm|bun)\s+(?:(?:run|run-script)\s+)?([\w:.-]+)/g)) {
-      const name = m[1] === 'run' || m[1] === 'run-script' ? null : m[1];
-      for (const n of name ? [`pre${name}`, name, `post${name}`] : []) {
+    for (const name of scriptsIn(cmd, scripts)) {
+      for (const n of [`pre${name}`, name, `post${name}`]) {
         if (seen.has(n) || typeof scripts[n] !== 'string') continue;
         seen.add(n);
-        out[`${GUARD_KEY}package.json#scripts.${n}`] = hashText(scripts[n]);
+        hashes[`${GUARD_KEY}package.json#scripts.${n}`] = hashText(scripts[n]);
         follow(scripts[n]);
       }
     }
   };
   commands.forEach(follow);
-  for (const k of RUNNER_KEYS) if (Object.hasOwn(pkg, k)) out[`${GUARD_KEY}package.json#${k}`] = hashText(JSON.stringify(pkg[k]));
-  return out;
+  for (const k of RUNNER_KEYS) if (Object.hasOwn(pkg, k)) hashes[`${GUARD_KEY}package.json#${k}`] = hashText(JSON.stringify(pkg[k]));
+  const unresolved = commands.filter((c) => NAMES_SCRIPT.test(String(c ?? '')) && scriptsIn(c, scripts).length === 0);
+  return { hashes, unresolved };
 }
 
 /** Current sha256 of the guard's own inputs: config.json, the waivers file, the kit's agents, skills, scripts and roles,
@@ -285,7 +310,7 @@ function guardHashes(root, cfg) {
       hashes[`${GUARD_KEY}${SETTINGS}#seat-hook`] = 'unreadable';
     }
   }
-  Object.assign(hashes, runnerScripts(root, cfg.runnerCommands));
+  Object.assign(hashes, runnerScripts(root, cfg.runnerCommands).hashes);
   return Object.fromEntries(Object.entries(hashes).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
 }
 
@@ -407,6 +432,7 @@ function checkAcceptance(root, cfg, problems, strict) {
   for (const k of g.changed) problems.push(`${keyPath(cfg, k)}: changed since approval`);
   for (const k of g.removed) problems.push(`${keyPath(cfg, k)}: removed since approval`);
   checkPending(root, cfg, approved, readPendingSnapshot(root, cfg), problems);
+  for (const c of runnerScripts(root, cfg.runnerCommands).unresolved) problems.push(`package.json: the test command "${c}" runs a script that is not in package.json, so nothing behind it is frozen`);
   for (const rel of readInternalList(root, cfg)) if (!existsSync(join(root, rel))) problems.push(`${cfg.internal}: ${rel} does not exist`);
   return count;
 }
