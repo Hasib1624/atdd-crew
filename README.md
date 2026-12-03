@@ -2,7 +2,34 @@
 
 Acceptance-test-driven development for [Claude Code](https://claude.com/claude-code), run by a crew of role agents.
 
-You write a story with acceptance criteria. An orchestrator skill has `qa` write failing acceptance tests, asks the **operator** (you, or an agent standing in for you) to approve them, freezes them, then has `dev-planner` plan and `dev` implement until the tests go green. A guard script makes sure nobody, human or agent, quietly edits a frozen test to make it pass.
+You write a story with acceptance criteria. The crew then works through four steps:
+
+1. `qa` writes failing acceptance tests.
+2. The **operator** approves them, and they are frozen. The operator is you, or an agent standing in for you.
+3. `dev-planner` plans the work.
+4. `dev` implements it until the tests pass.
+
+A guard makes sure nobody, human or agent, quietly edits a frozen test to make it pass. CI checks the guard's work from outside your machine.
+
+```mermaid
+flowchart LR
+    S([Story + criteria]) --> Q[qa writes red tests]
+    Q --> A{{Operator approves}}
+    A -->|frozen| P[dev-planner plans]
+    P --> D[dev implements]
+    D --> G([Tests green, commit])
+    A -.->|rejected| Q
+```
+
+**Contents:** [Why](#why) · [What you get](#what-you-get) · [Quick start](#quick-start) · [Set up](#set-up) · [Daily use](#daily-use) · [The operator seat](#the-operator-seat) · [How it is enforced](#how-it-is-enforced) · [CI setup](#ci-setup) · [CLI reference](#cli-reference) · [Configuration](#configuration) · [Upgrading](#upgrading) · [Limits](#limits) · [FAQ](#faq)
+
+## Why
+
+An AI agent asked to make a failing test pass will sometimes change the test instead of the code. ATDD only works if the test is a fixed specification. atdd-crew fixes the test in place before any code is written:
+
+- **Roles:** an agent never reviews or approves its own work.
+- **Freeze:** the guard hashes every approved test, the DSL, drivers, oracle files and its own config. Any change fails until the operator approves it again.
+- **Trust:** a GitHub check runs from your main branch, with a pinned copy of the guard. It needs signed commits for every protected change, so an agent on your machine cannot rewrite the check that judges it.
 
 ## What you get
 
@@ -15,33 +42,57 @@ You write a story with acceptance criteria. An orchestrator skill has `qa` write
 | `dev-planner` agent | `.claude/agents/` | Step-by-step plan in the story file |
 | `dev` agent | `.claude/agents/` | Production code and unit tests, one plan step at a time |
 | `framework-expert` agent | `.claude/agents/` | Owns your conventions doc, reviews plans |
-| `operator` agent | `.claude/agents/` | Optional stand-in for you at approval gates, learns from your corrections |
-| `roles.yaml`, `config.json`, guard | `.claude/atdd/` | Who may do what, your paths and commands, the freeze |
+| `operator` agent | `.claude/agents/` | Optional stand-in for you at approval gates; learns from your corrections |
+| `roles.yaml`, `config.json` | `.claude/atdd/` | Who may do what; your paths and commands |
+| `verify-guard.mjs`, `stories.mjs`, `seat-hook.mjs` | `.claude/atdd/scripts/` | The freeze, the story board, the per-call permission hook |
+| `atdd.yml`, `atdd-trust.yml` | `.github/workflows/` | Tests on every push; the trust check on every pull request |
 
-Workflow diagrams and the gate list: [template/.claude/atdd/README.md](template/.claude/atdd/README.md).
+The workflow diagrams and the list of gates are in [template/.claude/atdd/README.md](template/.claude/atdd/README.md).
 
-## Install
+## Quick start
 
-Needs Node 20+ and Claude Code. From the root of the repo you want to use it in:
+Needs Node 20+, git and Claude Code. Run this from the root of the repo you want to use it in:
 
 ```bash
 npx github:Hasib1624/atdd-crew#<commit-sha> init --ref <commit-sha>
 ```
 
-Pin a commit: the CI workflows it installs run that same commit, and a tag can move. Run through `npx`, `init` refuses to start without `--ref`.
+Use a full commit SHA, the same one twice. The CI workflows run that exact commit, and a tag could move. When run through `npx`, `init` refuses to start without `--ref`.
 
-Or from a clone:
+From a clone instead (pins CI to the clone's `HEAD`, which must be on GitHub):
 
 ```bash
 node /path/to/atdd-crew/bin/atdd-crew.mjs init /path/to/your-repo
 ```
 
-`init` copies the files, never overwrites a file you already have (use `--force` to replace the kit files, which keeps your old version beside each as `<file>.orig`; `config.json`, `operator-seat.json`, `docs/stories/README.md` and the operator agent's memory are never replaced), and merges three entries into `.claude/settings.json`: a deny rule so no agent edits the approval manifest, the seat hook (below), and a compaction hook. `--dry-run` shows what it would do.
+Then:
+
+```bash
+node /path/to/atdd-crew/bin/atdd-crew.mjs doctor
+```
+
+Fix what `doctor` reports. In Claude Code, run `/acceptance-tdd-batch <story-id>`.
+
+### What `init` does
+
+- Copies the kit into your repo.
+- Never overwrites a file you already have. `--force` replaces kit files and keeps your old version as `<file>.orig`.
+- Never replaces these, even with `--force`: `config.json`, `operator-seat.json`, `docs/stories/README.md` and the operator agent's memory.
+- Merges three entries into `.claude/settings.json`:
+  - a deny rule on the approval manifest;
+  - the seat hook;
+  - a compaction hook that keeps story state when Claude Code compacts the conversation.
+- `--dry-run` shows what it would do.
 
 ## Set up
 
-1. Edit `.claude/atdd/config.json`: project name, where stories and acceptance tests live, the frozen DSL folder (`paths.dsl`) and, if your protocol drivers live apart from it, `paths.drivers` (frozen and listed apart, so a driver change shows as one), and your test commands. An empty command means "skip this step"; set `commands.mutation` (e.g. `npx stryker run`) to have each finished story checked for behaviour no test pins down.
-2. Make your test runner skip the tests listed in `<acceptanceTests>/pending.json` (approved but not yet green). Vitest:
+1. **Configure.** Edit `.claude/atdd/config.json`; see [Configuration](#configuration). At minimum, set:
+   - where stories and acceptance tests live;
+   - the DSL folder (`paths.dsl`);
+   - your test commands.
+
+   An empty command means "skip this step".
+2. **Skip pending tests.** Approved tests that are not green yet are listed in `<acceptanceTests>/pending.json`. Your test runner must skip them. For Vitest:
 
    ```ts
    import { defineConfig } from "vitest/config";
@@ -51,57 +102,209 @@ node /path/to/atdd-crew/bin/atdd-crew.mjs init /path/to/your-repo
    export default defineConfig({ test: { exclude: ["**/node_modules/**", ...pending] } });
    ```
 
-   Jest: put the same list in `testPathIgnorePatterns`.
-   Then set `"acceptancePending": "RUN_PENDING=1 npm run test:acceptance --"` in `config.json` so the skills can run a pending test (on Windows use `cross-env`).
-3. Check it: `node .claude/atdd/scripts/verify-guard.mjs check` and `node <atdd-crew>/bin/atdd-crew.mjs doctor`. `doctor` reports every configured folder that does not exist yet, so create them (or fix the paths) until it passes.
-4. Ask `framework-expert` to draft your conventions doc if you do not have one.
-5. Write a story in `paths.stories` (ask `product` to), then in Claude Code: `/acceptance-tdd-batch <story-id>`.
+   For Jest, put the same list in `testPathIgnorePatterns`.
 
-## Let an agent hold the operator seat
+   Then set `"acceptancePending": "RUN_PENDING=1 npm run test:acceptance --"` so the skills can run a pending test on purpose. On Windows, use `cross-env`.
+3. **Freeze the runner config.** Add `vitest.config.ts` (or your runner's config) to `paths.frozen`, so no agent can change what the suite runs.
+4. **Check.** Run `node .claude/atdd/scripts/verify-guard.mjs check` and `doctor`. `doctor` lists every configured folder that does not exist yet.
+5. **Conventions.** If you have no conventions doc, ask `framework-expert` to draft one.
+6. **First story.** Ask `product` to write a story in `paths.stories`, then run `/acceptance-tdd-batch <story-id>`.
+7. **Turn on CI.** See [CI setup](#ci-setup).
 
-By default every gate and approval comes to you, and you approve by running the `approve` command in your own terminal. To run unattended, set `.claude/atdd/operator-seat.json` to `{"holder": "agent", "agent": "operator"}`. The `operator` agent then acts as you would: it approves tests (running the `approve` command itself), answers questions from its memory (`.claude/agent-memory/operator/`), edits waivers and skills, and may push and merge. The one thing it cannot do is change roles or how they are enforced: who holds the seat, `config.json` (it decides what CI protects and runs), `roles.yaml`, agent definitions, the signer lists, the guard's scripts, settings and every CI workflow stay with you. Correct it when it gets something wrong; it records your correction.
+## Daily use
 
-The seat is enforced, not just described. `.claude/atdd/scripts/seat-hook.mjs` runs before every Bash, Edit and Write call and checks which agent is calling:
+| You want to | Do |
+|---|---|
+| Build a story test-first | `/acceptance-tdd-batch <story-id>` |
+| Go one criterion at a time | `/acceptance-tdd <story-id>` |
+| Approve tests the crew has shown you | Run the `approve` command in your own terminal (`commands.approve`); add `--yes` when an already-approved file changed |
+| See the backlog | `node .claude/atdd/scripts/stories.mjs board`, which updates the table in `docs/stories/README.md` |
+| Print a story's criteria | `node .claude/atdd/scripts/stories.mjs ac <id>` |
+| Check the freeze | `node .claude/atdd/scripts/verify-guard.mjs check` |
+| Run unattended | Hand the seat to the `operator` agent (below) |
 
-- only the agent named in the seat file runs the `approve` command; set the seat back to `"human"` and that agent loses every operator right at once;
-- nobody, the seat agent included, changes the role files above; `approved.json` and `approvals.log` are written only by the `approve` command;
-- every other agent, and the main session, writes none of `.claude/**` or the waivers file, bar its own memory.
+Work on a short-lived branch and merge it through a pull request. The trust check only runs on pull requests.
 
-The hook keeps a cooperative agent honest; it is not a sandbox. It reads shell commands as text, so an agent that writes its own script to rewrite the manifest, or builds a path at run time, gets past it; the approval log's `by: "terminal"` is a claim, not proof. The backstop is CI.
+## The operator seat
 
-## CI: the check an agent cannot rewrite
+The operator is a seat, not a person. Who holds it is set in `.claude/atdd/operator-seat.json`.
 
-`init` installs two workflows, pinned to the atdd-crew commit you installed from (`--ref <sha>` to choose; that commit must be on GitHub). `.github/workflows/atdd-trust.yml` has one job, `atdd-trust`, and one trigger, `pull_request_target`: GitHub runs your main branch's copy of it, so a pull request cannot edit the check it is judged by, and no other event reports it as skipped (GitHub counts a skipped required check as passing). It checks out the PR but runs only the pinned package, from outside the checkout:
+**`{"holder": "human"}`** is the default. Every gate and question comes to you, and you approve by running the `approve` command in your own terminal.
 
-1. `atdd-crew check`: the guard from the pinned release (not your repo's copy), in strict mode, so a missing or stale `approved.json` fails;
-2. `atdd-crew verify-commits --github`: every commit in the PR that changes a protected path (`.claude/**`, every workflow, acceptance tests, DSL, drivers, the files in `internal.json`, oracle, frozen files, waivers, the operator agent's memory) must be signed by a trusted SSH key, read from the PR's base commit so a branch cannot trust a key it added:
-   - role changes (`human_only` in `roles.yaml`, `config.json` and every workflow among them) need a human key, from `.claude/atdd/allowed_signers`; so a PR that adds a workflow with a job named `atdd-trust` fails the real one;
-   - anything else may also carry the seat agent's key, from `.claude/atdd/agent_signers`, while an agent holds the seat at the base;
-   - a merge commit counts only for what it changes beyond git's own automatic merge, renames listed under both names.
+**`{"holder": "agent", "agent": "operator"}`** runs unattended. The `operator` agent acts as you would:
 
-`.github/workflows/atdd.yml` runs on pushes and pull requests: the pinned guard, `stories.mjs check`, then every command set in `config.json` (`test`, `typecheck`, `lint`, `acceptance`).
+- it approves tests, running the `approve` command itself;
+- it answers questions from its memory (`.claude/agent-memory/operator/`);
+- it edits waivers, skills and any agent's memory;
+- it may push and merge.
 
-To turn signatures on, sign your commits with an SSH key (`git config gpg.format ssh`, `git config user.signingkey <key>.pub`) and commit `.claude/atdd/allowed_signers`, one line per key: `you@example.com sk-ssh-ed25519@openssh.com AAAA...`. Until that file exists, step 2 warns and passes, unless an agent holds the seat: then it fails. Use a security key (`ssh-keygen -t ed25519-sk`): a signature then needs your touch, while a plain key that is unlocked in your ssh-agent can be used by any agent on your machine. For an agent seat, give the operator agent its own key and list it in `agent_signers`; it signs the commits made while it sits (see `shared.md` §7). That signature proves only that the commit was made on your machine, not which agent made it. Then add a branch ruleset on main: pull request required, and the `atdd-trust` check required. Try it once on a throwaway PR: a PR that adds its own workflow with an `atdd-trust` job must stay blocked (this has not been tested on GitHub). `doctor` warns about each of these that is missing.
+When you correct it, it records the correction. Set the seat back to `"human"` and it loses every operator right at once.
 
-Upgrading from an earlier version: delete `<acceptanceTests>/.approved.json` (the manifest is `.claude/atdd/approved.json`), rerun `init --force` (it keeps your old files as `.orig`), then run the `approve` command once from your terminal with `--yes`: the guard now freezes more (the kit's agents and skills, its scripts, `roles.yaml`, the seat hook in settings, the npm scripts behind your test commands and the scripts they call, runner settings in `package.json`) and hashes text with LF line endings. The old single workflow is split: keep the new `atdd.yml` and `atdd-trust.yml`, and make `atdd-trust` the required check instead of `trust`.
+**What stays with you, whoever holds the seat.** These are the files that decide roles or how they are enforced:
+
+| File | Why it is human-only |
+|---|---|
+| `.claude/atdd/operator-seat.json` | Who holds the seat |
+| `.claude/atdd/roles.yaml`, `.claude/agents/**` | What each role and agent may do |
+| `.claude/atdd/config.json` | What CI protects and which commands it runs |
+| `.claude/atdd/allowed_signers`, `agent_signers` | Whose signatures CI trusts |
+| `.claude/atdd/scripts/**`, `.claude/settings*.json` | The guard and the hook themselves |
+| `.github/workflows/**` | A new workflow could pose as the trust check |
+
+`approved.json` and `approvals.log` are written only by the `approve` command.
+
+## How it is enforced
+
+Three layers, each catching what the one before can miss:
+
+| Layer | Runs | Stops | Can be got around by |
+|---|---|---|---|
+| **Seat hook** (`seat-hook.mjs`) | Before every Bash, Edit and Write call in Claude Code | Wrong agent approving; edits to role files; non-operators editing `.claude/**` or waivers | A script the agent wrote itself; a path built at run time |
+| **Guard** (`verify-guard.mjs`) | Locally, and in CI | Edited, added or removed frozen files; `.skip`/`.only`; raised timeouts; tests importing app code | Nothing it hashes; it doesn't check who approved |
+| **Trust check** (`atdd-trust.yml`) | On every pull request, from your main branch | Unsigned changes to protected paths; role changes without a human key; a stale manifest | An unlocked human signing key on the same machine (use a security key) |
+
+**Seat hook.** It knows which agent is calling, because Claude Code passes the agent type to hooks. It checks each segment of a shell command separately and resolves symlinks. It treats a git worktree as its own repo, and blocks the call if it hits an error. It keeps a cooperative agent honest; it is not a sandbox.
+
+**Guard.** The `approve` command records a sha256 for each frozen file in `.claude/atdd/approved.json`. The guard freezes:
+- acceptance tests, the DSL, the drivers, the oracle and `paths.frozen`;
+- the unit tests of `internal` criteria (listed in `internal.json`);
+- its own inputs: config, waivers, scripts, `roles.yaml`, the kit's agents and skills, and the hook entry in settings;
+- the npm scripts behind your test commands, followed through the scripts they call, plus the runner settings in `package.json`.
+
+A new file needs approval. A changed or removed one needs approval with `--yes`.
+
+**Trust check.** It runs on `pull_request_target`, so GitHub uses your main branch's copy of the workflow, and a pull request cannot edit the check it is judged by. It checks out the PR but runs only the pinned atdd-crew package, from outside the checkout:
+
+1. `atdd-crew check`: the pinned guard, in strict mode. A missing or stale manifest fails.
+2. `atdd-crew verify-commits --github`: every commit that changes a protected path needs a good SSH signature, from a key trusted at the PR's base commit. A branch cannot trust a key it added itself.
+   - **Protected paths:** `.claude/**`, every workflow, acceptance tests, DSL, drivers, `internal.json` files, oracle, frozen files, waivers, and the operator agent's memory.
+   - **Role paths** need a human key, from `allowed_signers`.
+   - **Other protected paths** may also carry the seat agent's key, from `agent_signers`, while an agent holds the seat at the base.
+   - **Merge commits** count only for what they change beyond git's own automatic merge. A moved file is checked under both its old and new name.
+
+`atdd.yml` runs on every push and pull request. It runs the pinned guard, `stories.mjs check`, then each command set in config: `test`, `typecheck`, `lint`, `acceptance`.
+
+## CI setup
+
+1. **Push the pinned commit.** The atdd-crew commit you pinned must exist on GitHub.
+2. **Sign your commits with SSH.** Use a security key: a signature then needs your touch, while any agent on your machine can use a plain key that is unlocked in your ssh-agent.
+
+   ```bash
+   ssh-keygen -t ed25519-sk -f ~/.ssh/id_atdd_sk
+   ```
+
+   ```bash
+   git config gpg.format ssh
+   ```
+
+   ```bash
+   git config user.signingkey ~/.ssh/id_atdd_sk.pub
+   ```
+
+   ```bash
+   git config commit.gpgsign true
+   ```
+
+3. **Trust your key.** Commit `.claude/atdd/allowed_signers`, signed, with one line per key: `you@example.com sk-ssh-ed25519@openssh.com AAAA...`. Until this file exists, the trust check only warns. If an agent holds the seat, it fails instead.
+4. **Agent seat only.** Give the operator agent its own key and list it in `.claude/atdd/agent_signers`. It signs the commits made while it holds the seat. That signature proves the commit was made on your machine, not which agent made it.
+5. **Protect `main`.** Add a branch ruleset: pull request required, and the `atdd-trust` status check required.
+6. **Try it once.** Open a throwaway PR that adds its own workflow with a job named `atdd-trust`. It must stay blocked. This has not been tested on GitHub yet.
+
+`doctor` warns about each of these that is missing.
+
+## CLI reference
+
+```
+atdd-crew init [dir] --ref <sha> [--force] [--dry-run]   install or update the kit (--ref optional from a clone)
+atdd-crew doctor [dir]                                    check config, paths, commands, seat, hook, CI, signers
+atdd-crew check [dir]                                     the package's own guard, strict (what CI runs)
+atdd-crew verify-commits [dir] --base <ref> [--head <ref>]
+atdd-crew verify-commits [dir] --github                   range from the pull request event
+```
+
+In your repo:
+
+```
+node .claude/atdd/scripts/verify-guard.mjs check [--strict]
+node .claude/atdd/scripts/verify-guard.mjs approve-acceptance [--yes]   terminal, or the seat agent
+node .claude/atdd/scripts/stories.mjs check | board | ac <id>
+```
+
+## Configuration
+
+`.claude/atdd/config.json` is the only file you must edit. Missing keys take the defaults below.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `paths.stories` | `docs/stories` | One markdown file per story |
+| `paths.requirements` | `docs/requirements` | Requirement docs the agents read |
+| `paths.criteria` | `""` | Optional single file holding every criterion; stories then copy from it |
+| `paths.conventions` | `docs/architecture/conventions.md` | Your stack and coding patterns |
+| `paths.acceptanceTests` | `tests/acceptance` | Acceptance tests, `pending.json`, `internal.json` |
+| `paths.dsl` | `tests/acceptance/dsl` | The test DSL, frozen |
+| `paths.drivers` | `""` | Protocol drivers behind the DSL, frozen and listed separately (inside the DSL when empty) |
+| `paths.oracle` | `[]` | Golden files and fixtures that hold expected values, frozen |
+| `paths.frozen` | `[]` | Anything else to freeze (runner config, perf budgets) |
+| `paths.waivers` | `tests/waivers.json` | Waived `skipIf`/`runIf` lines in acceptance tests |
+| `commands.test` | `npm test` | Unit tests |
+| `commands.acceptance` | `npm run test:acceptance` | Acceptance suite, without pending tests |
+| `commands.acceptancePending` | `""` | The suite with pending tests included |
+| `commands.ui` | `""` | Browser driver; `ui` criteria wait until this is set |
+| `commands.typecheck`, `commands.lint` | `""` | Run in the loop and in CI when set |
+| `commands.mutation` | `""` | e.g. `npx stryker run`; checks each finished story for behaviour no test pins down |
+| `commands.guard`, `commands.approve` | the guard script | How the skills run the guard |
+| `guard.scanDirs` | `["tests", "src"]` | Where to look for skipped or focused tests; the acceptance, DSL, driver, oracle and frozen paths are always scanned |
+| `guard.testFile`, `guard.codeFile` | JS/TS patterns | Which files are tests, and which are code to scan |
+| `guard.defaultTimeoutMs` | `60000` | A timeout above this in a test fails the guard |
 
 ## Customise
 
-- **Models**: each agent's frontmatter has `model:` (`sonnet`, `dev` on `haiku`). Change freely.
-- **Stack**: agents learn your stack from your conventions doc, not from the kit.
-- **Non-JavaScript projects**: the freeze manifest works for any files. The guard's scan for `.only`/`.skip`/raised timeouts only reads files matching `guard.codeFile`.
+- **Models:** each agent's frontmatter has a `model:` line. All are `sonnet` except `dev`, which is `haiku`.
+- **Stack:** agents learn your stack from your conventions doc, not from the kit.
+- **Non-JavaScript projects:** the freeze works for any file. The scan for `.only`, `.skip` and raised timeouts reads only files matching `guard.codeFile`.
+- **Your own agents and skills:** add them freely. The guard freezes only the kit's own.
+
+## Upgrading
+
+1. Delete `<acceptanceTests>/.approved.json` if you still have it. The manifest is now `.claude/atdd/approved.json`.
+2. Rerun `init --force --ref <sha>`. Your old files are kept as `.orig`.
+3. The single workflow is now two files, `atdd.yml` and `atdd-trust.yml`. In your ruleset, make `atdd-trust` the required check in place of `trust`.
+4. Run the `approve` command once from your terminal with `--yes`. The guard now freezes more, and hashes text with LF line endings.
 
 ## Limits
 
-- The seat hook and the deny rule stop honest mistakes; CI with signed commits stops the rest (see above).
-- Removing the seat hook or the manifest deny rule from `.claude/settings.json` fails `check` until you re-approve; other settings do not.
-- Freeze your test runner config (`vitest.config.ts` and the like) by listing it in `paths.frozen`; `doctor` warns when it is not.
-- The hook cannot see through globs it does not expect, commands built at run time, or scripts an agent wrote; CI catches what they change.
-- If your stories README already exists, `init` keeps it; add the `<!-- board:start ... -->` / `<!-- board:end -->` markers from `template/docs/stories/README.md` before running `stories.mjs board`.
+- The hook reads shell commands as text. It cannot see a script an agent wrote, or a path built at run time. CI catches what those change.
+- `approvals.log` records who approved, but `by: "terminal"` is a claim, not proof. Signed commits in CI are the proof.
+- Removing the seat hook or the deny rule from `.claude/settings.json` fails `check` until you re-approve. Other settings changes do not.
+- The GitHub side and Windows have not been tested end to end.
+- If your stories README already exists, `init` keeps it. Add the `<!-- board:start ... -->` and `<!-- board:end -->` markers from `template/docs/stories/README.md` before running `stories.mjs board`.
+
+## FAQ
+
+**Why must the operator agent ask me to change `config.json`?**
+Config decides which paths CI protects and which commands it runs. An agent that could edit it could point CI at an empty folder or set the tests to `true`.
+
+**A driver change is only a refactor. Why does it need `--yes`?**
+A driver can stub the system under test and turn a red test green. Run the suite before and after the change, and approve only if the results are the same.
+
+**Can I work directly on `main`?**
+You can, but nothing checks those commits. The trust check runs only on pull requests.
+
+**Why not a Claude Code plugin?**
+The config, the guard's manifest and the operator's memory are per repo, so the files live in your repo.
 
 ## Not included
 
-Claude Code plugin packaging (config, guard and memory are per repo, so the files live in your repo), CI templates other than GitHub Actions, skip/focus scanners for non-JS test frameworks.
+- CI templates other than GitHub Actions.
+- Skip and focus scanners for non-JS test frameworks.
+
+## Development
+
+```bash
+npm test
+```
+
+The tests use Node's built-in runner, and the kit uses Node built-ins only, with no dependencies.
 
 ## License
 
