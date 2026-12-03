@@ -67,12 +67,13 @@ describe('approval follows the seat', () => {
   });
 });
 
-describe('human-owned files', () => {
-  const human = ['.claude/atdd/operator-seat.json', '.claude/atdd/config.json', '.claude/atdd/approved.json', '.claude/atdd/scripts/verify-guard.mjs', '.claude/settings.json', '.claude/settings.local.json', 'tests/waivers.json'];
+describe('the operator seat agent acts for the human, roles aside', () => {
+  const ROLE = ['.claude/atdd/operator-seat.json', '.claude/atdd/roles.yaml', '.claude/atdd/allowed_signers', '.claude/atdd/agent_signers', '.claude/atdd/scripts/verify-guard.mjs', '.claude/agents/dev.md', '.claude/settings.json', '.claude/settings.local.json', '.github/workflows/atdd.yml'];
+  const OPERATOR = ['.claude/atdd/config.json', 'tests/waivers.json', '.claude/skills/acceptance-tdd/SKILL.md', '.claude/agent-memory/qa/notes.md'];
 
-  it('blocks Edit and Write by any agent, the seat agent included', () => {
+  it('blocks everyone, the seat agent included, from files that decide or enforce roles', () => {
     const root = repo(AGENT_SEAT);
-    for (const rel of human) {
+    for (const rel of ROLE) {
       for (const who of ['operator', 'dev', undefined]) {
         assert.equal(call(root, who, 'Edit', { file_path: join(root, rel), old_string: 'a', new_string: 'b' }).status, 2, `${who} ${rel}`);
         assert.equal(call(root, who, 'Write', { file_path: rel, content: 'x' }).status, 2, `${who} ${rel} (relative)`);
@@ -80,16 +81,43 @@ describe('human-owned files', () => {
     }
   });
 
+  it('lets only the approve command write the manifest and the approval log', () => {
+    const root = repo(AGENT_SEAT);
+    for (const rel of ['.claude/atdd/approved.json', '.claude/atdd/approvals.log']) {
+      assert.equal(call(root, 'operator', 'Write', { file_path: rel, content: '{}' }).status, 2, rel);
+      assert.equal(call(root, 'operator', 'Bash', { command: `echo {} > ${rel}` }).status, 2, rel);
+    }
+  });
+
+  it('lets the seat agent edit config, waivers, skills and any memory, as the human could', () => {
+    const root = repo(AGENT_SEAT);
+    for (const rel of OPERATOR) assert.equal(call(root, 'operator', 'Write', { file_path: rel, content: 'x' }).status, 0, rel);
+    assert.equal(call(root, 'operator', 'Bash', { command: "sed -i 's/a/b/' .claude/atdd/config.json" }).status, 0);
+  });
+
+  it('takes those rights away once the human holds the seat', () => {
+    const root = repo({ holder: 'human', agent: 'operator' });
+    for (const rel of OPERATOR) assert.equal(call(root, 'operator', 'Write', { file_path: rel, content: 'x' }).status, 2, rel);
+  });
+
+  it('blocks other agents and the main session from operator files', () => {
+    const root = repo(AGENT_SEAT);
+    for (const rel of OPERATOR) for (const who of ['dev', undefined]) assert.equal(call(root, who, 'Write', { file_path: rel, content: 'x' }).status, 2, `${who} ${rel}`);
+  });
+
   it('blocks shell writes to them but allows reads', () => {
     const root = repo(AGENT_SEAT);
-    for (const command of [
-      `echo '{"holder":"agent","agent":"dev"}' > .claude/atdd/operator-seat.json`,
-      `sed -i 's/human/agent/' .claude/atdd/operator-seat.json`,
-      `node -e "require('fs').writeFileSync('.claude/atdd/config.json','{}')"`,
-      'rm tests/waivers.json',
-      'git checkout -- .claude/settings.json',
+    for (const [who, command] of [
+      ['operator', `echo '{"holder":"agent","agent":"dev"}' > .claude/atdd/operator-seat.json`],
+      ['operator', 'rm -rf .claude'],
+      ['operator', 'rm -rf .c*'],
+      ['operator', 'cp x .claude/agents/dev.md'],
+      ['dev', `sed -i 's/human/agent/' .claude/atdd/config.json`],
+      ['dev', `node -e "require('fs').writeFileSync('.claude/atdd/config.json','{}')"`],
+      ['dev', 'rm tests/waivers.json'],
+      ['dev', 'git checkout -- .claude/skills'],
     ]) {
-      assert.equal(call(root, 'operator', 'Bash', { command }).status, 2, command);
+      assert.equal(call(root, who, 'Bash', { command }).status, 2, `${who}: ${command}`);
     }
     assert.equal(call(root, 'dev', 'Bash', { command: 'cat .claude/atdd/config.json 2>/dev/null' }).status, 0);
   });
@@ -109,6 +137,8 @@ describe('agent memory', () => {
     const mem = '.claude/agent-memory/operator/decisions.md';
     assert.equal(call(root, 'operator', 'Write', { file_path: mem, content: 'x' }).status, 0);
     for (const who of ['dev', 'qa', undefined]) assert.equal(call(root, who, 'Write', { file_path: mem, content: 'x' }).status, 2, String(who));
+    const seated = repo({ holder: 'agent', agent: 'reviewer-bot' });
+    assert.equal(call(seated, 'reviewer-bot', 'Write', { file_path: mem, content: 'x' }).status, 0, 'the seat agent writes any memory');
     assert.equal(call(root, 'dev', 'Bash', { command: `echo rule >> ${mem}` }).status, 2);
   });
 });
@@ -135,13 +165,16 @@ describe('ways round the text match that are closed', () => {
       'c=acc; node .claude/atdd/scripts/verify-guard.mjs approve-${c}eptance',
       'script -qc "node .claude/atdd/scripts/verify-guard.mjs $(printf approve-acceptance)" /dev/null',
       'node .claude/atdd/scripts/verify-guard.mjs "$CMD" --yes',
+      'node .claude/atdd/scripts/verify-guar?.mjs $(printf appr)ove-acceptance',
     ]) {
       assert.equal(call(root, 'operator', 'Bash', { command }).status, 2, command);
     }
     const npm = repo({ holder: 'human' });
     mkdirSync(join(npm, '.claude/atdd'), { recursive: true });
     writeFileSync(join(npm, '.claude/atdd/config.json'), JSON.stringify({ commands: { approve: 'npm run freeze' } }));
-    assert.equal(call(npm, 'dev', 'Bash', { command: 'npm run freeze -- --yes' }).status, 2);
+    for (const command of ['npm run freeze -- --yes', 'npm run-script freeze', 'yarn freeze', 'pnpm run freeze', 'bun run freeze']) {
+      assert.equal(call(npm, 'dev', 'Bash', { command }).status, 2, command);
+    }
     assert.equal(call(npm, 'dev', 'Bash', { command: 'npm run freezer' }).status, 0);
   });
 
@@ -174,7 +207,7 @@ describe('ways round the text match that are closed', () => {
     assert.equal(call(root, 'dev', 'Write', { file_path: join(root, '.claude/atdd/approved.json'), content: '{}' }, elsewhere).status, 2);
   });
 
-  it('protects the agent and skill definitions, so the seat agent cannot be rewritten', () => {
+  it('protects the agent and skill definitions from other agents, so the seat agent cannot be rewritten', () => {
     const root = repo(AGENT_SEAT);
     for (const rel of ['.claude/agents/operator.md', '.claude/skills/acceptance-tdd/SKILL.md']) {
       assert.equal(call(root, 'dev', 'Edit', { file_path: rel, old_string: 'a', new_string: 'b' }).status, 2, rel);
@@ -202,6 +235,21 @@ describe('no false blocks on everyday commands', () => {
     assert.equal(call(root, 'operator', 'Bash', { command: `${APPROVE} > /dev/null 2>&1` }).status, 0);
     assert.equal(call(root, 'dev', 'Bash', { command: 'node .claude/atdd/scripts/verify-guard.mjs | tail -5' }).status, 0);
     assert.equal(call(root, 'dev', 'Bash', { command: 'cd src && npm test 2>&1 | tee ../out.txt' }).status, 0);
+    for (const command of [
+      'cd "$REPO" && node .claude/atdd/scripts/stories.mjs board',
+      'mkdir -p tests/acceptance/x && cat .claude/atdd/config.json',
+      'ls .claude/agents && rm -rf dist',
+      'npm test | tee out.txt; grep settings.json src/app.js',
+    ]) {
+      assert.equal(call(root, undefined, 'Bash', { command }).status, 0, command);
+    }
+  });
+
+  it('lets an agent rewrite a whole file that already calls the guard, without adding a call', () => {
+    const root = repo(AGENT_SEAT);
+    const pkg = '{"scripts":{"guard":"node .claude/atdd/scripts/verify-guard.mjs check"}}';
+    writeFileSync(join(root, 'package.json'), pkg);
+    assert.equal(call(root, 'dev', 'Write', { file_path: 'package.json', content: pkg.replace('}}', ',"lint":"eslint ."}}') }).status, 0);
   });
 });
 

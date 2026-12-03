@@ -10,4 +10,4 @@ frozen DSL/driver/oracle diffs, characterisation approvals, criterion changes,
 requirement gaps and scope, new dependencies, CI/platform choices, push/merge/delete.
 
 Why: delegation starts with gate-only authority and a short memory; a wrong approval of a frozen test is costly to unfreeze.
-How to apply: move a category out of this list only after the operator says to. When the seat file names you, you hold the full operator role and this list does not apply, except push/merge/delete, which stay with the human.
+How to apply: move a category out of this list only after the operator says to. When the seat file names you, you hold the full operator role and this list does not apply, except role changes (the seat, roles.yaml, agent definitions, signer lists, guard scripts, settings, the CI workflow), which stay with the human.

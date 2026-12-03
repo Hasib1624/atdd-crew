@@ -65,11 +65,29 @@ describe('init', () => {
     assert.equal(existsSync(join(d, '.claude/agents/qa.md.orig')), false, 'unchanged files get no backup');
   });
 
-  it('installs a CI workflow pinned to this release', () => {
+  it('pins the CI workflow to the atdd-crew commit it was installed from, or to --ref', () => {
     const d = target();
     cli('init', d);
-    const version = JSON.parse(readFileSync(join(dirname(BIN), '..', 'package.json'), 'utf8')).version;
-    assert.match(read(d, '.github/workflows/atdd.yml'), new RegExp(`atdd-crew#v${version.replace(/\./g, '\\.')}\\b`));
+    const head = spawnSync('git', ['-C', dirname(dirname(BIN)), 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+    assert.match(read(d, '.github/workflows/atdd.yml'), new RegExp(`atdd-crew#${head}\\n`));
+    const e = target();
+    cli('init', e, '--ref', 'a'.repeat(40));
+    assert.match(read(e, '.github/workflows/atdd.yml'), new RegExp(`atdd-crew#${'a'.repeat(40)}\\n`));
+    assert.doesNotMatch(read(e, '.github/workflows/atdd.yml'), /__ATDD_CREW_REF__/);
+  });
+
+  it('pins the GitHub actions to commits, not tags', () => {
+    const d = target();
+    cli('init', d);
+    for (const m of read(d, '.github/workflows/atdd.yml').matchAll(/uses:\s*(\S+)/g)) assert.match(m[1], /@[0-9a-f]{40}$/, m[1]);
+  });
+
+  it('replaces an older seat hook that failed open', () => {
+    const d = target();
+    put(d, '.claude/settings.json', JSON.stringify({ hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'node "$CLAUDE_PROJECT_DIR/.claude/atdd/scripts/seat-hook.mjs"' }] }] } }));
+    cli('init', d);
+    const cmds = settings(d).hooks.PreToolUse.flatMap((g) => g.hooks.map((h) => h.command));
+    assert.deepEqual(cmds, ['node "$CLAUDE_PROJECT_DIR/.claude/atdd/scripts/seat-hook.mjs" || exit 2']);
   });
 
   it('skips an existing user file, and --force overwrites it but never config.json', () => {
@@ -147,6 +165,22 @@ describe('doctor', () => {
     const r = cli('doctor', d);
     assert.equal(r.status, 1);
     assert.match(r.out, /paths\.requirements: docs\/requirements does not exist/);
+  });
+
+  it('warns where CI enforces nothing: no signers, a non-security key, no agent key, an unfrozen runner config', () => {
+    const d = ready();
+    put(d, 'vitest.config.ts', 'export default {}\n');
+    let r = cli('doctor', d);
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /warning: \.claude\/atdd\/allowed_signers: missing/);
+    assert.match(r.out, /warning: vitest\.config\.ts: the test runner config is not in paths\.frozen/);
+    put(d, '.claude/atdd/allowed_signers', 'me@example.test ssh-ed25519 AAAA\n');
+    put(d, '.claude/atdd/operator-seat.json', '{"holder":"agent","agent":"operator"}');
+    r = cli('doctor', d);
+    assert.match(r.out, /me@example\.test is not a security-key/);
+    assert.match(r.out, /agent_signers: missing/);
+    put(d, '.claude/atdd/allowed_signers', 'me@example.test sk-ssh-ed25519@openssh.com AAAA\n');
+    assert.doesNotMatch(cli('doctor', d).out, /security-key/);
   });
 
   it('exits 1 on a broken config, a missing command and a bad seat', () => {
@@ -228,6 +262,81 @@ describe('verify-commits', () => {
     sh(r, 'git', 'add', '.');
     sh(r, 'git', 'commit', '-q', '-S', '-m', 'trust me');
     assert.equal(cli('verify-commits', r, '--base', base).status, 1);
+  });
+
+  // Gives the repo an operator-agent key in agent_signers and the seat to `seat`, in a human-signed base commit.
+  const withAgentKey = (r, seat) => {
+    const d = dirname(r);
+    sh(d, 'ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', join(d, 'agent'));
+    put(r, '.claude/atdd/agent_signers', `operator@agent ${read(d, 'agent.pub')}`);
+    put(r, '.claude/atdd/operator-seat.json', JSON.stringify(seat));
+    sh(r, 'git', 'add', '.');
+    sh(r, 'git', 'commit', '-q', '-S', '-m', 'seat and agent key');
+    const base = sh(r, 'git', 'rev-parse', 'HEAD');
+    sh(r, 'git', 'config', 'user.signingkey', join(d, 'agent'));
+    return base;
+  };
+
+  it("accepts the seat agent's signature on approvals, but not on role changes", () => {
+    const { r } = signedRepo();
+    const base = withAgentKey(r, { holder: 'agent', agent: 'operator' });
+    commit(r, '.claude/atdd/approved.json', true);
+    commit(r, 'tests/acceptance/a.test.ts', true);
+    commit(r, '.claude/agent-memory/operator/decisions.md', true);
+    assert.equal(cli('verify-commits', r, '--base', base).status, 0);
+    commit(r, '.claude/atdd/roles.yaml', true);
+    const out = cli('verify-commits', r, '--base', base);
+    assert.equal(out.status, 1);
+    assert.match(out.out, /roles\.yaml without a signature from a human key \(it changes roles\)/);
+  });
+
+  it("stops trusting the agent's key once the human holds the seat", () => {
+    const { r } = signedRepo();
+    const base = withAgentKey(r, { holder: 'human', agent: 'operator' });
+    commit(r, '.claude/atdd/approved.json', true);
+    assert.equal(cli('verify-commits', r, '--base', base).status, 1);
+  });
+
+  it("requires a signature on the seat agent's memory, which shapes approvals", () => {
+    const { r } = signedRepo();
+    const base = withAgentKey(r, { holder: 'agent', agent: 'operator' });
+    commit(r, '.claude/agent-memory/operator/approval-taste.md', false);
+    assert.equal(cli('verify-commits', r, '--base', base).status, 1);
+  });
+
+  it('lets an unsigned merge of main into a branch through, but not an evil merge', () => {
+    const { r, base } = signedRepo();
+    sh(r, 'git', 'checkout', '-q', '-b', 'story');
+    commit(r, 'tests/acceptance/b.test.ts', true);
+    sh(r, 'git', 'checkout', '-q', 'main');
+    commit(r, 'tests/acceptance/a.test.ts', true);
+    const main = sh(r, 'git', 'rev-parse', 'HEAD');
+    sh(r, 'git', 'checkout', '-q', 'story');
+    sh(r, 'git', 'merge', '-q', '--no-edit', 'main');
+    assert.equal(cli('verify-commits', r, '--base', main).status, 0, 'clean merge');
+    sh(r, 'git', 'reset', '-q', '--hard', 'HEAD~1');
+    sh(r, 'git', 'merge', '-q', '--no-commit', 'main');
+    put(r, 'tests/acceptance/a.test.ts', 'weakened\n');
+    sh(r, 'git', 'add', '.');
+    sh(r, 'git', 'commit', '-q', '--no-edit');
+    const out = cli('verify-commits', r, '--base', main);
+    assert.equal(out.status, 1, 'evil merge');
+    assert.match(out.out, /a\.test\.ts/);
+    assert.equal(cli('verify-commits', r, '--base', base).status, 1, 'any base works: the range starts at the merge base');
+  });
+
+  it('reads the range from a GitHub pull_request event with --github, and skips other events', () => {
+    const { r, base } = signedRepo();
+    commit(r, 'tests/acceptance/a.test.ts', false);
+    const head = sh(r, 'git', 'rev-parse', 'HEAD');
+    const event = join(dirname(r), 'event.json');
+    const run = () => spawnSync(process.execPath, [BIN, 'verify-commits', r, '--github'], { encoding: 'utf8', env: { ...process.env, GITHUB_EVENT_PATH: event } });
+    writeFileSync(event, JSON.stringify({ pull_request: { base: { sha: base }, head: { sha: head } } }));
+    assert.equal(run().status, 1);
+    writeFileSync(event, JSON.stringify({ ref: 'refs/heads/main', before: '0'.repeat(40) }));
+    const r2 = run();
+    assert.equal(r2.status, 0);
+    assert.match(r2.stdout, /not a pull request/);
   });
 
   it('warns and passes when the base has no allowed_signers', () => {

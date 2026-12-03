@@ -70,3 +70,117 @@ describe('stories.mjs with a criteria file', () => {
     assert.match(stories(root, 'ac', '001').out, /### AC 1\n1\. \*\*First\*\* thing/);
   });
 });
+
+describe('stories.mjs story checks', () => {
+  it('flags an id that does not match the file name, a duplicate id and a bad priority', () => {
+    const root = project({}, {
+      'docs/stories/001-a.md': story('001', 'depends: []\n'),
+      'docs/stories/001-b.md': story('001', 'depends: []\n'),
+      'docs/stories/002-c.md': story('009', 'depends: []\n').replace('priority: high', 'priority: urgent'),
+    });
+    const r = stories(root, 'check');
+    assert.equal(r.status, 1);
+    assert.match(r.out, /001-b\.md: duplicate id 001/);
+    assert.match(r.out, /002-c\.md: frontmatter id 009 != filename 002/);
+    assert.match(r.out, /bad priority "urgent"/);
+  });
+
+  it('warns when the text names a dependency the frontmatter misses, and when a story is too long to batch', () => {
+    const root = project({}, {
+      'docs/stories/001-a.md': story('001', 'depends: []\n'),
+      'docs/stories/002-b.md': story('002', 'depends: []\n', `Depends on story 001.\n${'line\n'.repeat(85)}`),
+    });
+    const r = stories(root, 'check');
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /text names story 001 as a dependency but depends does not list it/);
+    assert.match(r.out, /over 80\): not batch-eligible/);
+  });
+
+  it('board adds a milestone column when any story has one, ordered by milestone then id', () => {
+    const root = project({}, {
+      'docs/stories/README.md': README,
+      'docs/stories/001-a.md': story('001', 'depends: []\nmilestone: M2\n'),
+      'docs/stories/002-b.md': story('002', 'depends: []\nmilestone: M1\n'),
+    });
+    assert.equal(stories(root, 'board').status, 0);
+    const board = readFileSync(join(root, 'docs/stories/README.md'), 'utf8');
+    assert.match(board, /\| ID \| Title \| Status \| Priority \| Milestone \|/);
+    assert.ok(board.indexOf('| 002 |') < board.indexOf('| 001 |'), board);
+  });
+
+  it('refuses to write a board without markers, and ac fails for an unknown story', () => {
+    const root = project({}, { 'docs/stories/README.md': 'no markers\n', 'docs/stories/001-a.md': story('001', 'depends: []\n') });
+    assert.equal(stories(root, 'board').status, 1);
+    assert.match(stories(root, 'check').out, /board markers missing/);
+    assert.equal(stories(root, 'ac', '7').status, 1);
+  });
+});
+
+describe('stories.mjs criteria copies', () => {
+  const crit = '# C\n1. **Totals** add up; rounding is to the cent\n2. **Second** thing\n';
+
+  it('accepts a criterion copied word for word and warns when the copy drifts', () => {
+    const ok = project({ paths: { criteria: 'docs/crit.md' } }, {
+      'docs/crit.md': crit,
+      'docs/stories/001-a.md': story('001', 'depends: []\nacceptance: [1, 2]\n', '## Acceptance criteria\n- [ ] 1 (surface: api) **Totals** add up; rounding is to the cent (checked in CI)\n'),
+    });
+    const r = stories(ok, 'check');
+    assert.equal(r.status, 0, r.out);
+    assert.doesNotMatch(r.out, /drifted/);
+    const drift = project({ paths: { criteria: 'docs/crit.md' } }, {
+      'docs/crit.md': crit,
+      'docs/stories/001-a.md': story('001', 'depends: []\nacceptance: [1, 2]\n', '## Acceptance criteria\n- [ ] 1 (surface: api) **Totals** roughly add up\n'),
+    });
+    assert.match(stories(drift, 'check').out, /criterion 1 text "\*\*Totals\*\* roughly add up" is not in the criteria file/);
+  });
+
+  it('criteria-v2 rejects nested sub-cases and a criterion without a surface', () => {
+    const root = project({ paths: { criteria: 'docs/crit.md' } }, {
+      'docs/crit.md': crit,
+      'docs/stories/001-a.md': story('001', 'depends: []\nacceptance: [1, 2]\nformat: criteria-v2\n', '## Acceptance criteria\n- [ ] 1 **Totals** add up\n  - [ ] 1a rounding\n'),
+    });
+    const r = stories(root, 'check');
+    assert.equal(r.status, 1);
+    assert.match(r.out, /criterion needs "\(surface: api\|ui\|cli\|internal\)"/);
+    assert.match(r.out, /nested criterion "- \[ \] 1a rounding"/);
+  });
+
+  it('checks slice labels, "### AC n" sections and shared ownership', () => {
+    const root = project({ paths: { criteria: 'docs/crit.md' } }, {
+      'docs/crit.md': crit,
+      'docs/stories/001-a.md': story('001', 'depends: []\nacceptance: [1, 1b-ii, 7c, x1]\n', '### AC 2\n2. **Second** thing\n\n### AC 1\n1. **Totals** changed\n'),
+      'docs/stories/002-b.md': story('002', 'depends: []\nacceptance: [1, 2]\n'),
+    });
+    const r = stories(root, 'check');
+    assert.equal(r.status, 1);
+    assert.match(r.out, /bad slice label "x1"/);
+    assert.match(r.out, /slice 7c refers to criterion 7, not in docs\/crit\.md/);
+    assert.doesNotMatch(r.out, /1b-ii/);
+    assert.match(r.out, /has "### AC 2" section but frontmatter does not list it/);
+    assert.match(r.out, /criterion 1 copy differs from docs\/crit\.md/);
+    assert.match(r.out, /criterion 1 owned by several stories: 001, 002/);
+  });
+});
+
+describe('stories.mjs criteria-v3: the surface lives in frontmatter, not in the criterion', () => {
+  it('passes criteria whose surfaces are in frontmatter, and checks copies against the criteria file', () => {
+    const root = project({ paths: { criteria: 'docs/crit.md' } }, {
+      'docs/crit.md': '# C\n1. **Totals** add up\n2. **Second** thing\n',
+      'docs/stories/001-a.md': story('001', 'depends: []\nacceptance: [1, 2]\nformat: criteria-v3\nsurfaces: [1=api, 2=internal]\n', '## Acceptance criteria\n- [ ] 1 **Totals** add up\n- [ ] 2 **Second** thing\n'),
+    });
+    const r = stories(root, 'check');
+    assert.equal(r.status, 0, r.out);
+  });
+
+  it('rejects a missing, inline, unknown or orphan surface, without a criteria file too', () => {
+    const root = project({}, {
+      'docs/stories/001-a.md': story('001', 'depends: []\nformat: criteria-v3\nsurfaces: [2=gui, 9=api]\n', '## Acceptance criteria\n- [ ] 1 Given a cart when I pay then I get a receipt\n- [ ] 2 Given x when y then z\n- [ ] 3 (surface: api) Given x when y then z\n'),
+    });
+    const r = stories(root, 'check');
+    assert.equal(r.status, 1);
+    assert.match(r.out, /criterion 1 needs a surface in frontmatter/);
+    assert.match(r.out, /bad surfaces entry "2=gui"/);
+    assert.match(r.out, /criterion 3 has its surface in the text/);
+    assert.match(r.out, /surfaces names 9, which is not a criterion/);
+  });
+});

@@ -17,10 +17,13 @@ const SEAT = '.claude/atdd/operator-seat.json';
 const SETTINGS = '.claude/settings.json';
 const MEMORY_DIR = '.claude/agent-memory/';
 const MANIFEST = '.claude/atdd/approved.json';
-const SIGNERS = '.claude/atdd/allowed_signers';
+const SIGNERS = '.claude/atdd/allowed_signers'; // human keys
+const AGENT_SIGNERS = '.claude/atdd/agent_signers'; // the seat agent's key, trusted only while an agent holds the seat
 const STORIES_README = 'docs/stories/README.md';
 const WORKFLOW = '.github/workflows/atdd.yml';
-const SEAT_HOOK = { matcher: 'Bash|Edit|Write|MultiEdit|NotebookEdit', hooks: [{ type: 'command', command: 'node "$CLAUDE_PROJECT_DIR/.claude/atdd/scripts/seat-hook.mjs"', timeout: 10 }] };
+// `|| exit 2`: if node cannot start or the script is gone, block (exit 2) instead of failing open (exit 1 is non-blocking).
+const SEAT_HOOK = { matcher: 'Bash|Edit|Write|MultiEdit|NotebookEdit', hooks: [{ type: 'command', command: 'node "$CLAUDE_PROJECT_DIR/.claude/atdd/scripts/seat-hook.mjs" || exit 2', timeout: 10 }] };
+const PIN = '__ATDD_CREW_REF__'; // replaced in the CI workflow with the atdd-crew commit being installed
 const PRECOMPACT_COMMAND =
   'echo "When compacting, keep: current story and criterion status; branch and uncommitted changes; the user\'s decisions and approvals (quoted, with who gave them); open gates and failing tests with their error output; the next step. Drop: file contents, tool logs and exploration that led nowhere. Cite repo files by path."';
 
@@ -53,7 +56,10 @@ function mergeSettings(settings) {
   const have = Array.isArray(out.permissions.deny) ? out.permissions.deny : [];
   out.permissions.deny = [...have, ...deny.filter((d) => !have.includes(d))];
   out.hooks = { ...out.hooks };
-  const tool = Array.isArray(out.hooks.PreToolUse) ? out.hooks.PreToolUse : [];
+  // Drop an older seat hook entry (e.g. without `|| exit 2`) so only the current one is installed.
+  const tool = (Array.isArray(out.hooks.PreToolUse) ? out.hooks.PreToolUse : []).filter(
+    (g) => !g?.hooks?.some((h) => String(h?.command).includes('seat-hook.mjs') && h.command !== SEAT_HOOK.hooks[0].command),
+  );
   const hooked = tool.some((g) => g?.hooks?.some((h) => h?.command === SEAT_HOOK.hooks[0].command));
   out.hooks.PreToolUse = hooked ? tool : [...tool, SEAT_HOOK];
   const pre = Array.isArray(out.hooks.PreCompact) ? out.hooks.PreCompact : [];
@@ -62,10 +68,22 @@ function mergeSettings(settings) {
   return out;
 }
 
+/** The atdd-crew commit to pin CI to: --ref, else this package's git commit when run from a clone, else the version tag. */
+function pinRef(given) {
+  if (given) return given;
+  const r = spawnSync('git', ['-C', join(TEMPLATE, '..'), 'rev-parse', 'HEAD'], { encoding: 'utf8' });
+  const inRepo = spawnSync('git', ['-C', join(TEMPLATE, '..'), 'rev-parse', '--show-toplevel'], { encoding: 'utf8' }).stdout.trim();
+  if (r.status === 0 && resolve(inRepo) === resolve(TEMPLATE, '..')) return r.stdout.trim();
+  return `v${readJson(join(TEMPLATE, '..', 'package.json')).version}`;
+}
+
 function init(args) {
-  const force = args.includes('--force');
-  const dry = args.includes('--dry-run');
-  const target = targetDir(args.find((a) => !a.startsWith('--')));
+  const o = options(args, ['--ref']);
+  const force = o.flags.includes('--force');
+  const dry = o.flags.includes('--dry-run');
+  const target = targetDir(o.positional[0]);
+  const ref = pinRef(o.values.ref);
+  if (!/^[0-9a-f]{40}$/.test(ref)) console.log(`note: CI is pinned to "${ref}", a tag that can move; pass --ref <commit sha> to pin a commit.`);
   const tag = dry ? '[dry-run] ' : '';
   const copied = [], skipped = [];
   const settingsFile = join(target, SETTINGS);
@@ -90,12 +108,13 @@ function init(args) {
       skipped.push(rel);
       continue;
     }
-    if (exists && readFileSync(dest).equals(readFileSync(src))) continue;
+    const bytes = rel === WORKFLOW ? Buffer.from(readFileSync(src, 'utf8').replaceAll(PIN, ref)) : readFileSync(src);
+    if (exists && readFileSync(dest).equals(bytes)) continue;
     copied.push(rel);
     if (!dry) {
       mkdirSync(dirname(dest), { recursive: true });
       if (exists) copyFileSync(dest, `${dest}.orig`); // --force keeps the user's version beside the new one
-      copyFileSync(src, dest);
+      writeFileSync(dest, bytes);
     }
   }
 
@@ -109,6 +128,7 @@ function init(args) {
   for (const f of copied) console.log(`${tag}${existsSync(join(target, `${f}.orig`)) ? `wrote   ${f} (old version kept as ${f}.orig)` : `copied  ${f}`}`);
   for (const f of skipped) console.log(`${tag}skipped ${f} (exists${f === CONFIG ? '; never overwritten' : '; use --force to overwrite'})`);
   console.log(`${tag}${settingsChanged ? 'merged ' : 'settings unchanged: '}${SETTINGS}`);
+  console.log(`${tag}CI pinned to atdd-crew@${ref} (${WORKFLOW}); that commit must be on GitHub for CI to fetch it.`);
   console.log(`\n${tag}${copied.length} file(s) copied, ${skipped.length} skipped.`);
   console.log(`
 Next steps:
@@ -116,7 +136,7 @@ Next steps:
   2. Make your test runner exclude <acceptanceTests>/pending.json (see the README for a Vitest and a Jest snippet).
   3. Write a first story in the stories folder (paths.stories), with an "## Acceptance criteria" section.
   4. In Claude Code, run /acceptance-tdd-batch <story id>.
-  Check the setup any time with: node ${posix(relative(process.cwd(), fileURLToPath(import.meta.url))) || 'bin/atdd-crew.mjs'} doctor ${args.find((a) => !a.startsWith('--')) ?? ''}`.trimEnd());
+  Check the setup any time with: node ${posix(relative(process.cwd(), fileURLToPath(import.meta.url))) || 'bin/atdd-crew.mjs'} doctor ${o.positional[0] ?? ''}`.trimEnd());
   return 0;
 }
 
@@ -162,67 +182,179 @@ function doctor(args) {
   }
   try {
     const hooks = readJson(join(target, SETTINGS)).hooks?.PreToolUse ?? [];
-    if (!hooks.some((g) => g?.hooks?.some((h) => String(h?.command).includes('seat-hook.mjs')))) problems.push(`${SETTINGS}: the seat hook is not installed (run init)`);
+    const cmds = hooks.flatMap((g) => g?.hooks ?? []).map((h) => String(h?.command)).filter((c) => c.includes('seat-hook.mjs'));
+    if (cmds.length === 0) problems.push(`${SETTINGS}: the seat hook is not installed (run init)`);
+    else if (!cmds.includes(SEAT_HOOK.hooks[0].command)) problems.push(`${SETTINGS}: the seat hook is an older version that fails open (run init)`);
   } catch {
     problems.push(`${SETTINGS}: missing or not valid JSON (run init)`);
   }
+
+  // Warnings: CI is the trust anchor, so say plainly where it enforces nothing.
+  const warnings = [];
+  const workflow = existsSync(join(target, WORKFLOW)) ? readFileSync(join(target, WORKFLOW), 'utf8') : '';
+  if (!workflow) warnings.push(`${WORKFLOW}: missing; nothing outside this machine checks approvals (run init)`);
+  else if (workflow.includes(PIN)) warnings.push(`${WORKFLOW}: not pinned (run init)`);
+  const signerKeys = (rel) => (existsSync(join(target, rel)) ? readFileSync(join(target, rel), 'utf8').split('\n').filter((l) => l.trim() && !l.trim().startsWith('#')) : null);
+  const humans = signerKeys(SIGNERS);
+  if (humans === null) warnings.push(`${SIGNERS}: missing; CI enforces no signatures. Add your SSH signing key (see README) and commit it signed`);
+  else for (const line of humans) if (!/\bsk-ssh-ed25519@openssh\.com\b|\bsk-ecdsa-sha2-nistp256@openssh\.com\b/.test(line)) warnings.push(`${SIGNERS}: ${line.split(/\s+/)[0]} is not a security-key (sk-) key; an agent on your machine can sign with it while it is unlocked`);
+  try {
+    const seat = readJson(join(target, SEAT));
+    if (seat?.holder === 'agent' && humans !== null && !signerKeys(AGENT_SIGNERS)?.length) warnings.push(`${AGENT_SIGNERS}: missing; the seat agent's approvals fail CI until it lists the agent's signing key`);
+  } catch {}
+  const frozen = Array.isArray(cfg?.paths?.frozen) ? cfg.paths.frozen : [];
+  for (const f of readdirSync(target)) {
+    if (/^(?:vitest|jest|playwright|cypress)\.config\.[cm]?[jt]s$|^vite\.config\.[cm]?[jt]s$/.test(f) && !frozen.includes(f)) {
+      warnings.push(`${f}: the test runner config is not in paths.frozen; an agent can change what the acceptance tests run`);
+    }
+  }
   for (const p of problems) console.log(`problem: ${p}`);
-  if (problems.length === 0) console.log('atdd-crew doctor: ok');
+  for (const w of warnings) console.log(`warning: ${w}`);
+  if (problems.length === 0) console.log(`atdd-crew doctor: ok${warnings.length ? ` (${warnings.length} warning(s))` : ''}`);
   return problems.length ? 1 : 0;
 }
 
-/** Runs this package's own verify-guard on the target, so a repo cannot weaken the check by editing its copy. */
+/** Runs this package's own verify-guard on the target, strictly, so a repo cannot weaken the check by editing its copy. */
 function check(args) {
   const target = targetDir(args[0]);
-  const r = spawnSync(process.execPath, [join(TEMPLATE, '.claude/atdd/scripts/verify-guard.mjs'), 'check', target], { stdio: 'inherit' });
+  const r = spawnSync(process.execPath, [join(TEMPLATE, '.claude/atdd/scripts/verify-guard.mjs'), 'check', target, '--strict'], { stdio: 'inherit' });
   return r.status ?? 1;
 }
 
-/** Paths whose changes need a trusted signature: .claude/** (bar agent memory), the CI workflow, the tests, DSL, oracle, frozen files, waivers. */
-function protectedPaths(target) {
+// Changing these changes who may do what, or the enforcement itself: only a human key signs them. Keep in step with
+// ROLE_FILES/ROLE_DIRS in seat-hook.mjs.
+const ROLE_PATHS = [SEAT, '.claude/atdd/roles.yaml', SIGNERS, AGENT_SIGNERS, '.claude/settings.json', '.claude/settings.local.json', WORKFLOW, '.claude/agents/', '.claude/atdd/scripts/'];
+const isRolePath = (f) => ROLE_PATHS.some((p) => (p.endsWith('/') ? f.startsWith(p) : f === p));
+
+/** Protected-path test for one repo file, from the config and seat at the base commit. */
+function protectedAt(configText, seatText) {
   let p = {};
   try {
-    p = readJson(join(target, CONFIG)).paths ?? {};
+    p = JSON.parse(configText).paths ?? {};
   } catch {}
-  const list = (v) => (Array.isArray(v) ? v : v ? [v] : []).filter((x) => typeof x === 'string' && x);
-  return ['.claude', WORKFLOW, ...list(p.acceptanceTests ?? 'tests/acceptance'), ...list(p.dsl ?? 'tests/acceptance/dsl'), ...list(p.oracle), ...list(p.frozen), ...list(p.waivers ?? 'tests/waivers.json')];
+  let seatAgent = null;
+  try {
+    const seat = JSON.parse(seatText);
+    if (seat?.holder === 'agent' && typeof seat.agent === 'string') seatAgent = seat.agent;
+  } catch {}
+  const list = (v) => (Array.isArray(v) ? v : v ? [v] : []).filter((x) => typeof x === 'string' && x).map((x) => x.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, ''));
+  const paths = [...list(p.acceptanceTests ?? 'tests/acceptance'), ...list(p.dsl ?? 'tests/acceptance/dsl'), ...list(p.oracle), ...list(p.frozen), ...list(p.waivers ?? 'tests/waivers.json')];
+  return {
+    seatAgent,
+    test: (f) => {
+      // Agent memory is each agent's own notebook, except the seat agent's: it shapes approvals.
+      if (f.startsWith(MEMORY_DIR)) return Boolean(seatAgent) && f.startsWith(`${MEMORY_DIR}${seatAgent}/`);
+      return f.startsWith('.claude/') || isRolePath(f) || paths.some((x) => f === x || f.startsWith(`${x}/`));
+    },
+  };
 }
 
-/** Every commit in <base>..HEAD that touches a protected path must be signed by a key in the base commit's allowed_signers. */
+/** --base/--head from the GitHub event (pull_request or pull_request_target), or null when it is not a pull request. */
+function githubRange() {
+  try {
+    const pr = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8')).pull_request;
+    return pr?.base?.sha && pr?.head?.sha ? { base: pr.base.sha, head: pr.head.sha } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Every commit between the merge base of <base> and <head> that changes a protected path must carry a good signature
+ * (git's %G? = G) from a key trusted at <base>: .claude/atdd/allowed_signers (humans) for anything, or, while an agent
+ * holds the seat at <base>, .claude/atdd/agent_signers (the operator agent's key) for anything but role paths.
+ * A merge commit counts only for what it changes beyond both parents (an evil merge or a conflict resolution).
+ */
 function verifyCommits(args) {
-  const at = args.indexOf('--base');
-  const base = at >= 0 ? args[at + 1] : undefined;
+  const o = options(args, ['--base', '--head']);
+  let { base, head = 'HEAD' } = o.values;
+  if (o.flags.includes('--github')) {
+    const range = githubRange();
+    if (!range) {
+      console.log('atdd-crew verify-commits: not a pull request event; skipped (protect your main branch with a pull-request rule)');
+      return 0;
+    }
+    ({ base, head } = range);
+  }
   if (!base) {
-    console.error('usage: atdd-crew verify-commits [target-dir] --base <ref>');
+    console.error('usage: atdd-crew verify-commits [target-dir] (--base <ref> [--head <ref>] | --github)');
     return 2;
   }
-  const target = targetDir(args.filter((a, i) => i !== at && i !== at + 1)[0]);
+  const target = targetDir(o.positional[0]);
   const git = (...a) => spawnSync('git', ['-C', target, ...a], { encoding: 'utf8' });
-  // Read from the base commit, so a branch cannot trust a key it added itself.
-  const signers = git('show', `${base}:${SIGNERS}`);
-  if (signers.status !== 0) {
+  const show = (rel) => {
+    const r = git('show', `${base}:${rel}`);
+    return r.status === 0 ? r.stdout : null;
+  };
+  // Everything that decides trust is read from the base commit, so a branch cannot trust a key it added itself.
+  const humans = show(SIGNERS);
+  if (humans === null) {
     console.log(`atdd-crew verify-commits: no ${SIGNERS} at ${base}; signatures not enforced. Commit one (signed) to turn this on.`);
     return 0;
   }
+  const { seatAgent, test } = protectedAt(show(CONFIG) ?? '{}', show(SEAT) ?? '{}');
+  const agents = seatAgent ? show(AGENT_SIGNERS) : null;
+  const from = git('merge-base', base, head);
+  if (from.status !== 0) {
+    console.error(`atdd-crew verify-commits: no merge base for ${base} and ${head}: ${from.stderr.trim()}`);
+    return 1;
+  }
   const dir = mkdtempSync(join(tmpdir(), 'atdd-signers-'));
   try {
-    writeFileSync(join(dir, 'allowed_signers'), signers.stdout);
-    const log = git('-c', `gpg.ssh.allowedSignersFile=${join(dir, 'allowed_signers')}`, 'log', '--format=%H %G? %s', `${base}..HEAD`, '--', ...protectedPaths(target), ':(exclude).claude/agent-memory');
-    if (log.status !== 0) {
-      console.error(`atdd-crew verify-commits: git log failed: ${log.stderr.trim()}`);
+    writeFileSync(join(dir, 'humans'), humans);
+    writeFileSync(join(dir, 'all'), `${humans}\n${agents ?? ''}`);
+    const signedBy = (sha, file) => git('-c', `gpg.ssh.allowedSignersFile=${join(dir, file)}`, 'log', '-1', '--format=%G?', sha).stdout.trim() === 'G';
+    const commits = git('rev-list', '--parents', `${from.stdout.trim()}..${head}`);
+    if (commits.status !== 0) {
+      console.error(`atdd-crew verify-commits: git rev-list failed: ${commits.stderr.trim()}`);
       return 1;
     }
-    const bad = log.stdout.split('\n').filter(Boolean).filter((line) => line.split(' ')[1] !== 'G');
-    for (const line of bad) console.error(`atdd-crew verify-commits: ${line.slice(0, 12)} changes a protected path without a trusted signature: ${line.slice(43)}`);
-    if (bad.length === 0) console.log('atdd-crew verify-commits: ok');
-    return bad.length ? 1 : 0;
+    let bad = 0;
+    for (const line of commits.stdout.split('\n').filter(Boolean)) {
+      const [sha, ...parents] = line.split(' ');
+      const changed = changedBy(git, sha, parents);
+      const touched = changed.filter(test);
+      if (touched.length === 0) continue;
+      const roles = touched.some(isRolePath);
+      if (signedBy(sha, 'humans') || (!roles && agents && signedBy(sha, 'all'))) continue;
+      bad += 1;
+      const subject = git('log', '-1', '--format=%s', sha).stdout.trim();
+      const need = roles ? 'a human key (it changes roles)' : `a trusted key${seatAgent ? ' (human or the seat agent)' : ''}`;
+      console.error(`atdd-crew verify-commits: ${sha.slice(0, 12)} "${subject}" changes ${touched.slice(0, 3).join(', ')}${touched.length > 3 ? ', ...' : ''} without a signature from ${need}`);
+    }
+    if (bad === 0) console.log('atdd-crew verify-commits: ok');
+    return bad ? 1 : 0;
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }
 
+/**
+ * Files a commit changes. For a two-parent merge, only what differs from git's own automatic merge of the parents
+ * (a conflict resolution or an evil merge), so merging main into a branch does not need a signature by itself.
+ */
+function changedBy(git, sha, parents) {
+  const names = (r) => r.stdout.split('\n').filter(Boolean);
+  if (parents.length === 2) {
+    const auto = git('merge-tree', '--write-tree', '--no-messages', parents[0], parents[1]).stdout.split('\n')[0].trim();
+    if (/^[0-9a-f]{40,64}$/.test(auto)) return names(git('diff', '--name-only', auto, sha));
+  }
+  return names(git('diff-tree', '--no-commit-id', '--name-only', '-r', ...(parents.length > 1 ? ['-c'] : parents.length === 0 ? ['--root'] : []), sha));
+}
+
+/** Splits args into positional args, bare --flags and --name value pairs (for the names given). */
+function options(args, valued) {
+  const out = { positional: [], flags: [], values: {} };
+  for (let i = 0; i < args.length; i++) {
+    if (valued.includes(args[i])) out.values[args[i].slice(2)] = args[++i];
+    else if (args[i].startsWith('--')) out.flags.push(args[i]);
+    else out.positional.push(args[i]);
+  }
+  return out;
+}
+
 const [cmd, ...rest] = process.argv.slice(2);
-const FLAGS = { init: ['--force', '--dry-run'], 'verify-commits': ['--base'] };
+const FLAGS = { init: ['--force', '--dry-run', '--ref'], 'verify-commits': ['--base', '--head', '--github'] };
 const badFlag = rest.find((a) => a.startsWith('-') && !(FLAGS[cmd] ?? []).includes(a));
 if (badFlag) {
   console.error(`atdd-crew: unknown option ${badFlag}`);
@@ -232,6 +364,6 @@ else if (cmd === 'doctor') process.exitCode = doctor(rest);
 else if (cmd === 'check') process.exitCode = check(rest);
 else if (cmd === 'verify-commits') process.exitCode = verifyCommits(rest);
 else {
-  console.error('usage: atdd-crew <init|doctor|check|verify-commits> [target-dir] [--force] [--dry-run] [--base <ref>]');
+  console.error('usage: atdd-crew <init|doctor|check|verify-commits> [target-dir] [--force] [--dry-run] [--ref <sha>] [--base <ref> [--head <ref>] | --github]');
   process.exitCode = 2;
 }

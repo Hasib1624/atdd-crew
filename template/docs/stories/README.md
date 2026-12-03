@@ -49,15 +49,16 @@ id: 001
 title: Customer places an order
 status: todo
 priority: high        # high | medium | low
-format: criteria-v2
+format: criteria-v3
 depends: []           # required; story ids this story needs
+surfaces: [1a=api]    # how each criterion is driven: api | cli | ui | internal
 ---
 
 ## Story
 As a <persona>, I want <capability> so that <outcome>.
 
 ## Acceptance criteria
-- [ ] 1a (surface: api) Given … when … then …
+- [ ] 1a Given … when … then …
 
 ## Plan
 <!-- dev-planner -->
@@ -76,11 +77,13 @@ Optional frontmatter: `milestone` (adds a board column), `requirements: [ids]` a
 
 ## Criterion format
 
-One line per criterion: `- [ ] <id> (surface: <surface>) Given … when … then …`.
+One line per criterion: `- [ ] <id> Given … when … then …`, and its surface in the frontmatter, `surfaces: [<id>=<surface>, …]`.
+The criterion says what the user observes; the surface says how the test drives it, so it stays out of the text.
 
 - `id`: a number, or a slice of one (`1a`, `1b-ii`).
 - `surface`: `api`, `cli` or `ui` (gets an acceptance test; `ui` needs a browser
   driver, `commands.ui`), or `internal` (unit tests only).
+- Older stories with `format: criteria-v2` keep the surface inline, `- [ ] <id> (surface: <surface>) Given …`; both pass `stories.mjs check`.
 - One observable outcome per criterion, with exact values where they matter.
 
 ## Board

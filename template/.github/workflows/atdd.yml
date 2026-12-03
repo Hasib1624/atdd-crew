@@ -1,31 +1,56 @@
-# atdd-crew CI: the check an agent on your machine cannot rewrite. It runs the guard from a pinned atdd-crew release
-# (not the repo's own copy of verify-guard.mjs) and, once .claude/atdd/allowed_signers exists, fails any commit that
-# changes .claude/**, the acceptance tests, the DSL, oracle, frozen files or the waivers file without a signature from
-# a key listed there (read from the base commit, so a branch cannot add its own key). Upgrade the pin with atdd-crew.
+# atdd-crew CI: the check an agent on your machine cannot rewrite.
+#   trust (pull requests): runs on pull_request_target, so GitHub uses the base branch's copy of this file and a pull
+#     request cannot edit the check it is judged by. It checks out the PR's code but runs none of it: only the pinned
+#     atdd-crew package, started from outside the checkout. It fails when the approved manifest is missing or stale
+#     (check --strict), and when a commit changes a protected path without a trusted signature (verify-commits).
+#   tests (pushes and pull requests): installs the project and runs commands.acceptance.
+# Make `trust` a required check on your main branch (a branch ruleset: pull request required, plus this check).
+# The pin is the atdd-crew commit you installed from; rerun `atdd-crew init --force` to move it.
 name: atdd
 on:
-  push:
+  pull_request_target:
   pull_request:
+  push:
+
+permissions:
+  contents: read
+
+env:
+  ATDD_CREW: github:Hasib1624/atdd-crew#__ATDD_CREW_REF__
 
 jobs:
-  guard:
+  trust:
+    if: github.event_name == 'pull_request_target'
     runs-on: ubuntu-latest
-    env:
-      ATDD_CREW: github:Hasib1624/atdd-crew#v0.1.0
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
+          ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
-      - uses: actions/setup-node@v4
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 20
-      - name: Guard (pinned)
-        run: npx --yes "$ATDD_CREW" check .
+      - name: Guard (pinned, strict)
+        working-directory: ${{ runner.temp }}
+        run: npx --yes "$ATDD_CREW" check "$GITHUB_WORKSPACE"
       - name: Protected changes are signed
-        run: |
-          if [ "${{ github.event_name }}" = "pull_request" ]; then base="origin/${{ github.base_ref }}"; else base="${{ github.event.before }}"; fi
-          if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ]; then echo "no base commit; skipped"; exit 0; fi
-          npx --yes "$ATDD_CREW" verify-commits . --base "$base"
+        working-directory: ${{ runner.temp }}
+        run: npx --yes "$ATDD_CREW" verify-commits "$GITHUB_WORKSPACE" --github
+
+  tests:
+    if: github.event_name != 'pull_request_target'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 20
+      - name: Guard (pinned, strict)
+        working-directory: ${{ runner.temp }}
+        run: npx --yes "$ATDD_CREW" check "$GITHUB_WORKSPACE"
       - name: Install
         run: if [ -f package-lock.json ]; then npm ci; elif [ -f package.json ]; then npm install; fi
       - name: Acceptance tests

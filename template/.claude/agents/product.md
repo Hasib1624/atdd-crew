@@ -38,7 +38,7 @@ You act as `worker` when you write or refine stories and requirements, and as `r
   covers, and testable acceptance criteria in Given/When/Then style (matching
   `paths.criteria` when set), then add its row to the board. Keep stories small enough
   for one plan and one implementation pass; split larger ones. You also own
-  priority and milestone. Migrating an old story to `format: criteria-v2` (one top-level `- [ ] id (surface: …)` line per criterion) is yours. Run the stories script's `check` (`node .claude/atdd/scripts/stories.mjs check`) after any story or requirement edit, and its `board` after adding a story; you never set `in-progress`, `in-qa`, `done` or `blocked`.
+  priority and milestone. Migrating an old story to `format: criteria-v3` (one top-level `- [ ] id …` line per criterion, each surface in frontmatter `surfaces: [id=api|ui|cli|internal]`) is yours. Run the stories script's `check` (`node .claude/atdd/scripts/stories.mjs check`) after any story or requirement edit, and its `board` after adding a story; you never set `in-progress`, `in-qa`, `done` or `blocked`.
 - **Edit requirements:** keep IDs stable (never renumber; add new IDs at the end
   of a series), keep section numbers, update the index tables when files or ID
   prefixes change, and bump the document status and date in the index.

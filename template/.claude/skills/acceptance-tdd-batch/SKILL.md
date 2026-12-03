@@ -61,8 +61,9 @@ G0 gate and runs alone before the rest.
   (`commands.acceptance`), `commands.typecheck`, `commands.lint`. A criterion that
   needs a browser is **Gate G0** while `commands.ui` is empty. **Gate G0** if
   there is no test runner for a needed layer.
-- The story must be `format: criteria-v2` (top-level `- [ ] id (surface: …)` lines).
-  An old-format story is migrated by `product` first (G1); don't convert it here.
+- The story must be `format: criteria-v3` (top-level `- [ ] id …` lines, surfaces in frontmatter `surfaces`) or
+  `format: criteria-v2` (top-level `- [ ] id (surface: …)` lines). An older story is migrated by `product` first (G1);
+  don't convert it here.
 - Check every open criterion is testable: concrete Given, single When,
   observable Then. If any is missing, vague, conflicting, or needs a product
   choice, **Gate G1**: invoke `product` with the criterion, the conflicting text
@@ -188,6 +189,10 @@ story `in-qa` and invoke `qa` to verify the story against its criteria as its
 agent definition describes (fill `## QA`, set `done` or send bugs back). Bugs
 reopen the affected criterion: `qa` confirms or rewrites its test, then run
 phases B–C for just that criterion.
+
+If `commands.mutation` is set, run it once on the story's production code after `qa` sets `done`. A surviving mutant in
+code the story added means a behaviour no test pins down: show the operator the mutant and the criterion it belongs to;
+the fix is a sharper acceptance test (`qa`, through G7) or a criterion question (G1), never deleting the code.
 
 ## Gates (stop and ask the operator)
 

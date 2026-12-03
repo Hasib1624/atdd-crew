@@ -118,7 +118,7 @@ Act on its first verdict line:
 - `ESCALATE`: stop and ask the operator as before; when the operator answers, send the `operator` agent
   the answer so it can update its memory.
 
-Skip the `operator` agent and ask the operator directly for: a frozen DSL, driver or oracle diff,
+Skip the `operator` agent and ask the operator directly for: a frozen DSL or oracle diff,
 a characterisation approval, a changed criterion, an irreversible or outward action
 (push, merge, delete), or when the `operator` agent is unavailable. Silence from the `operator` agent is never
 approval.
@@ -150,10 +150,13 @@ Review checklist to state with the request:
 
 Do not request G7 without the probe output.
 
-Approved tests are **frozen**, and so are the DSL and drivers under
-`paths.dsl`: the `guard` command hashes both, because a
+Approved tests are **frozen**, and so are the DSL under
+`paths.dsl` and the drivers under `paths.drivers` (inside the DSL when unset): the `guard` command hashes them, because a
 frozen test that calls a mutable `expectInvoiceTotal` is not a frozen specification. A
-DSL change by `qa` goes through G7 with the diff of the changed functions. The oracle
+DSL change by `qa` goes through G7 with the diff of the changed functions. A driver-only change (a protocol or UI
+refactor behind the DSL) re-approves without `--yes`, provided the acceptance suite passes and fails exactly as before;
+run it before and after and show both results. Acceptance tests may import only the DSL, the oracle and files in their
+own folder; the guard fails a test that imports app code or a driver. The oracle
 is frozen too: every file or directory in `paths.oracle` (including golden files),
 because they decide the expected values, as is anything in `paths.frozen`. Changing
 one needs the operator's `approve --yes`.
@@ -183,14 +186,13 @@ decides how it is tested. `api`, `ui` and `cli` criteria get acceptance tests
 (§1). An `internal` criterion (no user-visible behavior, e.g. a module contract)
 gets no acceptance test. `dev` writes its unit tests in the plan step that needs
 them, red then green, under the dev brief's rules (§6); they are reviewed with the
-plan at G4. They are not frozen by the guard, so the orchestrator freezes them itself
-(orchestrator-enforced, weaker than the guard: prefer routing an internal criterion
-through an `api` or `cli` surface when it has a user-visible effect): after
-each internal step's REFACTOR, it records `sha256sum` of each unit test file that
-step touched under `## Implementation notes`. Before every later step it re-checks
-all recorded hashes; a mismatch or missing file reverts that step. A rename in the
-last step's refactor is recorded again, with a note. Later steps must not edit them without a new plan step. Module names, file paths and export
-signatures belong in the story's `## Plan`, not in the criterion text. A criterion
+plan at G4. After each internal step's REFACTOR, the orchestrator adds each unit test file that step touched to
+`<paths.acceptanceTests>/internal.json` (a JSON list of repo paths) and asks the operator to approve; from then on the
+guard freezes them like acceptance tests. Prefer routing an internal criterion through an `api` or `cli` surface when
+it has a user-visible effect. Later steps must not edit them without a new plan step and a re-approval. Module names, file paths and export
+signatures belong in the story's `## Plan`, not in the criterion text, and so does the surface: in a
+`format: criteria-v3` story it sits in the frontmatter (`surfaces: [1a=api, 2=internal]`), so the criterion says what
+the user observes and the frontmatter says how it is driven. A criterion
 with no surface goes to G1. Criterion lines use the format in
 the stories folder's README (`paths.stories`, "Criterion format"); a criterion that is not Given/When/Then
 goes to G1. Harness setup (fixture construction, test switches) belongs in the qa brief

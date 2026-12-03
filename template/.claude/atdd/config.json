@@ -8,6 +8,7 @@
     "conventions": "docs/architecture/conventions.md",
     "acceptanceTests": "tests/acceptance",
     "dsl": "tests/acceptance/dsl",
+    "drivers": "",
     "oracle": [],
     "frozen": [],
     "waivers": "tests/waivers.json"
@@ -19,6 +20,7 @@
     "ui": "",
     "typecheck": "",
     "lint": "",
+    "mutation": "",
     "guard": "node .claude/atdd/scripts/verify-guard.mjs check",
     "approve": "node .claude/atdd/scripts/verify-guard.mjs approve-acceptance"
   },

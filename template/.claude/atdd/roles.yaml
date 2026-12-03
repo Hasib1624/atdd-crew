@@ -4,8 +4,13 @@
 #
 # Most of this is policy: the orchestrator enforces it by brief and by checking diffs. Enforced by tooling:
 #   - .claude/atdd/scripts/seat-hook.mjs (a PreToolUse hook): only the agent holding the operator seat runs the
-#     `approve` command; nobody through Claude Code edits .claude/** (bar its own agent memory), the waivers file or .github/workflows/atdd.yml;
-#     an agent writes only its own memory.
+#     `approve` command. The seat agent may change what the human operator may (config, waivers, skills, any memory),
+#     except roles: nobody through Claude Code edits the seat file, this file, .claude/agents/**, the signer lists,
+#     the guard's scripts, .claude/settings*.json or .github/workflows/atdd.yml. Every other agent edits none of
+#     .claude/** or the waivers file, bar its own memory.
+#   - CI (.github/workflows/atdd.yml): the guard from a pinned atdd-crew release, and verify-commits: role changes need
+#     a human signature (.claude/atdd/allowed_signers); other protected changes need a human or, while an agent holds
+#     the seat, that agent's signature (.claude/atdd/agent_signers).
 #   - .claude/atdd/scripts/verify-guard.mjs: `approve-acceptance` needs a terminal (the human) unless an agent holds
 #     the seat; `check` fails when a frozen file, config.json or the waivers file changed since approval.
 #   - the `deny` rules in .claude/settings.json (edits to .claude/atdd/approved.json).
@@ -34,7 +39,8 @@ roles:
       - prepare an approval (move rejected tests out, write pending.json) and hand it to the operator, giving the exact
         `approve` command; add --yes to it only when the listing is exactly the batch's tests, pending.json and the
         approved DSL/driver/oracle diffs
-      - write <paths.acceptanceTests>/pending.json before approval
+      - write <paths.acceptanceTests>/pending.json before approval, and <paths.acceptanceTests>/internal.json (the unit
+        test files of `internal` criteria, frozen at the next approval)
       - change story status and the board
       - commit once per criterion once the operator approves the commit
       - create worktrees; run tests, guard, typecheck and lint
@@ -78,7 +84,9 @@ roles:
 
 # Applies to every role.
 never:
-  - edit .claude/** (bar its own memory), the waivers file or .github/workflows/atdd.yml (the human's files; blocked by the seat hook)
+  - edit .claude/** (bar its own memory) or the waivers file, unless it holds the operator seat (blocked by the seat hook)
+  - change a role: the seat file, this file, .claude/agents/**, the signer lists, the guard's scripts, settings or the CI
+    workflow; only the human does, even when an agent holds the seat (blocked by the seat hook and CI)
   - push, unless the operator asks for it in that moment
   - weaken a frozen test
   - edit a test to match the implementation
@@ -171,14 +179,12 @@ assignments:
   operator:
     seat_file: .claude/atdd/operator-seat.json
     when_agent:
-      authority: the full operator role, minus `human_only`
-      human_only:            # stay with the human even when an agent holds the seat
-        - push
-        - merge into the base branch
-        - delete (files, branches, worktrees)
-        - publish
-        - spend
-        - change the seat file, config.json, the waivers file or .claude/settings*.json (blocked by the seat hook)
+      authority: everything the human operator may do, minus `human_only`
+      human_only:            # roles stay with the human even when an agent holds the seat
+        - change who holds the seat, or any agent's role: the seat file, roles.yaml, .claude/agents/**
+        - change who is trusted or how roles are enforced: allowed_signers, agent_signers, the guard's scripts,
+          .claude/settings*.json, .github/workflows/atdd.yml
+        # all blocked by the seat hook; CI's verify-commits requires a human signature for them
       record: 'under `## Implementation notes` as "approved by <agent> (operator)"'
       escalate_to: human   # anything in human_only, or no basis in memory/docs
       memory: the agent keeps its own memory of operator decisions and updates it on each human correction

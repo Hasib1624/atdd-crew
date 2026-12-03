@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// ATDD guard. Usage: node .claude/atdd/scripts/verify-guard.mjs <check|approve-acceptance> [root] [--yes]
+// ATDD guard. Usage: node .claude/atdd/scripts/verify-guard.mjs <check|approve-acceptance> [root] [--yes] [--strict]
+// --strict (CI): a missing config.json or approved manifest is a problem, so deleting them does not pass.
 // Every path and pattern comes from <root>/.claude/atdd/config.json (paths.*, guard.*); missing keys use the defaults below.
 //   check                 (a) no skipped, focused, todo or fixme tests and no raised timeouts in files matching guard.codeFile
 //                             under guard.scanDirs; no skipIf/runIf in acceptance test files unless paths.waivers waives that line;
@@ -7,7 +8,8 @@
 //                             .claude/atdd/approved.json (a fixed path, so editing config.json cannot move it). Keys: "<path relative to acceptanceTests>" for tests,
 //                             "@dsl/<path>", "@oracle/<repo path>", "@frozen/<repo path>". Changing an approved file needs --yes,
 //                             a new one does not. The guard's own inputs (config.json, the waivers file, its scripts,
-//                             roles.yaml, the agents, skills and settings.json) are frozen too,
+//                             roles.yaml, the agents, the kit's skills, the seat hook in settings.json and the npm
+//                             scripts behind the test commands) are frozen too,
 //                             under the manifest's "guard" object, so retargeting a path or adding a waiver fails the check;
 //                         (c) every path in <acceptanceTests>/pending.json exists, is approved and was in the pending snapshot
 //                             stored in the manifest (the list may shrink, never grow without an operator approval)
@@ -18,8 +20,10 @@
 // (from the cwd upwards) holding .claude/atdd/config.json. Exit 0 when clean, 1 on a problem, 2 on bad usage.
 // Imports only `node:` built-ins.
 import { createHash } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative, resolve, sep } from 'node:path';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join, posix, relative, resolve, sep } from 'node:path';
+
+const posixJoin = (...p) => posix.normalize(posix.join(...p));
 
 const CONFIG = '.claude/atdd/config.json';
 const SEAT = '.claude/atdd/operator-seat.json'; // { "holder": "human" | "agent", "agent": "<agent name>" }
@@ -27,10 +31,16 @@ const APPROVAL_LOG = '.claude/atdd/approvals.log'; // one JSON line per approval
 const MANIFEST = '.claude/atdd/approved.json';
 const SKIP_DIRS = new Set(['node_modules', 'dist']);
 const DSL_KEY = '@dsl/';
+const DRIVERS_KEY = '@drivers/';
+const INTERNAL_KEY = '@internal/';
+// Import specifiers in a test file: `from '…'`, `import '…'`, `import('…')`, `require('…')`.
+const IMPORT = /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)['"]([^'"]+)['"]/g;
 const ORACLE_KEY = '@oracle/';
 const FROZEN_KEY = '@frozen/';
 const GUARD_KEY = '@guard/';
 const ACC_CONDITIONAL_SKIP = /\b(?:skipIf|runIf)\s*\(/;
+const LITERAL_SKIP = /\b(?:skipIf\s*\(\s*(?:true|1|!0)\s*\)|runIf\s*\(\s*(?:false|0|!1)\s*\))/; // a skip dressed as a condition
+const TEST_DIR = /(?:^|\/)(?:tests?|__tests__|specs?|e2e)\//;
 const SKIP_PATTERNS = [
   [/\.(?:skip|only|todo|fixme)\b/, 'skip/only/todo/fixme'],
   [/\bx(?:it|test|describe)\s*\(/, 'xit/xtest/xdescribe'],
@@ -44,7 +54,7 @@ const TIMEOUT_PATTERNS = [
 ];
 
 const DEFAULTS = {
-  paths: { acceptanceTests: 'tests/acceptance', dsl: 'tests/acceptance/dsl', oracle: [], frozen: [], waivers: 'tests/waivers.json' },
+  paths: { acceptanceTests: 'tests/acceptance', dsl: 'tests/acceptance/dsl', drivers: '', oracle: [], frozen: [], waivers: 'tests/waivers.json' },
   guard: { scanDirs: ['tests', 'src'], testFile: '\\.(test|spec)\\.[cm]?[jt]sx?$', codeFile: '\\.[cm]?[jt]sx?$', defaultTimeoutMs: 60000 },
 };
 
@@ -69,6 +79,8 @@ function loadConfig(root) {
   return {
     acc,
     dsl: norm(p.dsl),
+    drivers: p.drivers ? norm(p.drivers) : '', // protocol drivers behind the DSL; '' = they live inside paths.dsl
+    internal: `${acc}/internal.json`, // unit tests of `internal` criteria, frozen like acceptance tests
     oracle: list(p.oracle),
     frozen: list(p.frozen),
     waivers: norm(p.waivers),
@@ -77,9 +89,12 @@ function loadConfig(root) {
     codeFile: new RegExp(g.codeFile),
     timeout: Number(g.defaultTimeoutMs),
     manifest: MANIFEST,
+    runnerCommands: [raw.commands?.test, raw.commands?.acceptance, raw.commands?.acceptancePending],
     pending: `${acc}/pending.json`, // approved tests whose criterion is not green yet; the project's runner excludes them
   };
 }
+
+const symlinks = new Set(); // links are neither followed nor hashed, so each one found is reported
 
 function walk(dir, out = []) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -87,6 +102,7 @@ function walk(dir, out = []) {
     if (entry.isDirectory()) {
       if (!SKIP_DIRS.has(entry.name)) walk(p, out);
     } else if (entry.isFile()) out.push(p);
+    else if (entry.isSymbolicLink()) symlinks.add(p);
   }
   return out;
 }
@@ -95,6 +111,10 @@ function walk(dir, out = []) {
 function filesAt(root, rel) {
   const p = join(root, rel);
   if (!existsSync(p)) return [];
+  if (lstatSync(p).isSymbolicLink()) {
+    symlinks.add(p);
+    return [];
+  }
   return statSync(p).isDirectory() ? walk(p) : [p];
 }
 
@@ -121,10 +141,18 @@ function loadWaivers(root, cfg, problems) {
   return list;
 }
 
-/** Rule (a). Returns the number of code files scanned. */
+/** Rule (a). Returns the number of code files scanned. Only test code is checked: test files, files in a test folder
+ * and anything under the acceptance tests, DSL, oracle or frozen paths; `.skip` or a long timeout in app code is fine. */
 function checkTests(root, cfg, problems) {
   const waivers = loadWaivers(root, cfg, problems);
-  const files = cfg.scanDirs.flatMap((d) => filesAt(root, d)).filter((f) => cfg.codeFile.test(f));
+  const testRoots = [cfg.acc, cfg.dsl, ...cfg.oracle, ...cfg.frozen];
+  const isTestCode = (rel) => cfg.testFile.test(rel) || TEST_DIR.test(rel) || testRoots.some((t) => rel === t || rel.startsWith(`${t}/`));
+  const files = cfg.scanDirs.flatMap((d) => filesAt(root, d)).filter((f) => cfg.codeFile.test(f) && isTestCode(toRel(root, f)));
+  const inDir = (rel, d) => Boolean(d) && (rel === d || rel.startsWith(`${d}/`));
+  const isAcceptanceTest = (rel) => inDir(rel, cfg.acc) && cfg.testFile.test(rel) && !inDir(rel, cfg.dsl) && !inDir(rel, cfg.drivers);
+  // A test may import the DSL, the oracle and its siblings in the tests folder, but not the drivers behind the DSL.
+  const importable = [cfg.dsl, ...cfg.oracle, cfg.acc].filter(Boolean);
+  const blocked = (target) => inDir(target, cfg.drivers);
   for (const file of files) {
     const rel = toRel(root, file);
     readFileSync(file, 'utf8')
@@ -134,9 +162,19 @@ function checkTests(root, cfg, problems) {
         for (const [re, what] of SKIP_PATTERNS) {
           if (re.test(line)) problems.push(`${where}: ${what} is not allowed in tests (${snippet(line)})`);
         }
-        if (rel.startsWith(`${cfg.acc}/`) && cfg.testFile.test(rel) && ACC_CONDITIONAL_SKIP.test(line)) {
+        if (LITERAL_SKIP.test(line)) problems.push(`${where}: skipIf/runIf with a constant always skips; this is a skip (${snippet(line)})`);
+        else if (rel.startsWith(`${cfg.acc}/`) && cfg.testFile.test(rel) && ACC_CONDITIONAL_SKIP.test(line)) {
           const waived = waivers.some((w) => w.file === rel && line.includes(w.match));
           if (!waived) problems.push(`${where}: skipIf/runIf is not allowed in acceptance tests unless ${cfg.waivers} waives it (${snippet(line)})`);
+        }
+        if (isAcceptanceTest(rel)) {
+          for (const [, spec] of line.matchAll(IMPORT)) {
+            if (!/^[./]/.test(spec)) continue; // a package (the test runner, assertion helpers) is fine
+            const target = norm(posixJoin(dirname(rel), spec));
+            if (blocked(target) || !importable.some((t) => inDir(target, t))) {
+              problems.push(`${where}: imports ${spec}; acceptance tests reach the system only through the DSL (${cfg.dsl}) and oracle, not app code or drivers`);
+            }
+          }
         }
         for (const re of TIMEOUT_PATTERNS) {
           const m = line.match(re);
@@ -153,9 +191,11 @@ function checkTests(root, cfg, problems) {
 /** Manifest key to repo-relative path. */
 function keyPath(cfg, key) {
   if (key.startsWith(DSL_KEY)) return `${cfg.dsl}/${key.slice(DSL_KEY.length)}`;
+  if (key.startsWith(DRIVERS_KEY)) return `${cfg.drivers}/${key.slice(DRIVERS_KEY.length)}`;
+  if (key.startsWith(INTERNAL_KEY)) return key.slice(INTERNAL_KEY.length);
   if (key.startsWith(ORACLE_KEY)) return key.slice(ORACLE_KEY.length);
   if (key.startsWith(FROZEN_KEY)) return key.slice(FROZEN_KEY.length);
-  if (key.startsWith(GUARD_KEY)) return key.slice(GUARD_KEY.length);
+  if (key.startsWith(GUARD_KEY)) return key.slice(GUARD_KEY.length); // may end in #part for a piece of a file
   return `${cfg.acc}/${key}`;
 }
 
@@ -163,14 +203,20 @@ function keyPath(cfg, key) {
 function acceptanceHashes(root, cfg) {
   const hashes = {};
   const dslDir = join(root, cfg.dsl);
-  const under = (dir, file) => file === dir || file.startsWith(dir + sep);
+  const driversDir = cfg.drivers ? join(root, cfg.drivers) : null;
+  const under = (dir, file) => Boolean(dir) && (file === dir || file.startsWith(dir + sep));
   for (const file of filesAt(root, cfg.acc)) {
     const rel = toRel(join(root, cfg.acc), file);
     if (rel === 'pending.json') continue; // pending.json changes as criteria go green
-    if (under(dslDir, file)) continue; // keyed as @dsl/ below when the DSL sits inside the tests dir
+    if (under(dslDir, file) || under(driversDir, file)) continue; // keyed as @dsl/ and @drivers/ below
     hashes[rel] = sha256(file);
   }
-  for (const file of filesAt(root, cfg.dsl)) hashes[DSL_KEY + toRel(dslDir, file)] = sha256(file);
+  for (const file of filesAt(root, cfg.dsl)) if (!under(driversDir, file)) hashes[DSL_KEY + toRel(dslDir, file)] = sha256(file);
+  if (driversDir) for (const file of filesAt(root, cfg.drivers)) hashes[DRIVERS_KEY + toRel(driversDir, file)] = sha256(file);
+  for (const rel of readInternalList(root, cfg)) {
+    const file = join(root, rel);
+    if (existsSync(file) && statSync(file).isFile()) hashes[INTERNAL_KEY + rel] = sha256(file);
+  }
   for (const [paths, prefix] of [[cfg.oracle, ORACLE_KEY], [cfg.frozen, FROZEN_KEY]]) {
     for (const p of paths) for (const file of filesAt(root, p)) hashes[prefix + toRel(root, file)] = sha256(file);
   }
@@ -178,13 +224,52 @@ function acceptanceHashes(root, cfg) {
 }
 
 // What decides how the guard and the crew behave, frozen with the tests: changing any of it needs a re-approval.
-// The seat file is left out on purpose: the human moves the seat by hand, and CI's verify-commits covers who changed it.
-const GUARDED = ['.claude/atdd/scripts', '.claude/atdd/roles.yaml', '.claude/agents', '.claude/skills', '.claude/settings.json'];
+// Only the kit's own pieces, so installing another skill or adding a permission does not need one. The seat file is
+// left out on purpose: the human moves the seat by hand, and CI's verify-commits covers who changed it.
+const GUARDED = ['.claude/atdd/scripts', '.claude/atdd/roles.yaml', '.claude/skills/acceptance-tdd', '.claude/skills/acceptance-tdd-batch'];
+const SETTINGS = '.claude/settings.json';
+const hashText = (text) => createHash('sha256').update(text).digest('hex');
 
-/** Current sha256 of the guard's own inputs: config.json, the waivers file, and the GUARDED paths that exist. */
+/** The parts of settings.json that enforce the kit: the seat hook and the manifest deny rules. */
+function settingsPart(root) {
+  const s = JSON.parse(readFileSync(join(root, SETTINGS), 'utf8'));
+  const hooks = (s.hooks?.PreToolUse ?? []).filter((g) => JSON.stringify(g).includes('seat-hook'));
+  const deny = (s.permissions?.deny ?? []).filter((d) => String(d).includes('approved.json'));
+  return JSON.stringify({ hooks, deny });
+}
+
+/** The npm scripts the test commands run (`npm test`, `npm run x`, `yarn x`, `pnpm x`): an `exit 0` there passes everything. */
+function runnerScripts(root, commands) {
+  let scripts;
+  try {
+    scripts = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).scripts ?? {};
+  } catch {
+    return {};
+  }
+  const out = {};
+  for (const cmd of commands) {
+    for (const m of String(cmd ?? '').matchAll(/\b(?:npm|yarn|pnpm|bun)\s+(?:(?:run|run-script)\s+)?([\w:.-]+)/g)) {
+      const name = m[1] === 'run' || m[1] === 'run-script' ? null : m[1];
+      if (name && typeof scripts[name] === 'string') out[`${GUARD_KEY}package.json#scripts.${name}`] = hashText(scripts[name]);
+    }
+  }
+  return out;
+}
+
+/** Current sha256 of the guard's own inputs: config.json, the waivers file, the kit's agents, skills, scripts and roles,
+ * the enforcing part of settings.json, and the npm scripts behind commands.test and commands.acceptance. */
 function guardHashes(root, cfg) {
   const hashes = {};
   for (const rel of [CONFIG, cfg.waivers, ...GUARDED]) for (const file of filesAt(root, rel)) hashes[GUARD_KEY + toRel(root, file)] = sha256(file);
+  for (const file of filesAt(root, '.claude/agents')) if (/\.md$/.test(file)) hashes[GUARD_KEY + toRel(root, file)] = sha256(file);
+  if (existsSync(join(root, SETTINGS))) {
+    try {
+      hashes[`${GUARD_KEY}${SETTINGS}#seat-hook`] = hashText(settingsPart(root));
+    } catch {
+      hashes[`${GUARD_KEY}${SETTINGS}#seat-hook`] = 'unreadable';
+    }
+  }
+  Object.assign(hashes, runnerScripts(root, cfg.runnerCommands));
   return Object.fromEntries(Object.entries(hashes).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
 }
 
@@ -229,6 +314,16 @@ function readPendingSnapshot(root, cfg) {
   }
 }
 
+/** Repo paths listed in <acceptanceTests>/internal.json (unit tests of internal criteria); [] when absent or invalid. */
+function readInternalList(root, cfg) {
+  try {
+    const p = JSON.parse(readFileSync(join(root, cfg.internal), 'utf8'));
+    return Array.isArray(p) ? p.filter((x) => typeof x === 'string').map(norm) : [];
+  } catch {
+    return [];
+  }
+}
+
 /** The current pending.json list, or [] when absent or invalid (check reports invalid). */
 function readPendingList(root, cfg) {
   try {
@@ -263,13 +358,14 @@ function checkPending(root, cfg, approved, snapshot, problems) {
   }
 }
 
-/** Rule (b). Returns the number of frozen files present. */
-function checkAcceptance(root, cfg, problems) {
+/** Rule (b). Returns the number of frozen files present. `strict` (CI): a missing manifest is always a problem. */
+function checkAcceptance(root, cfg, problems, strict) {
   const current = acceptanceHashes(root, cfg);
   const count = Object.keys(current).length;
   const manifest = join(root, cfg.manifest);
   if (!existsSync(manifest)) {
     if (count > 0) problems.push(`${cfg.acc}: ${count} frozen file(s) but no approved manifest (${cfg.manifest}); run the approve command after review`);
+    else if (strict) problems.push(`${cfg.manifest}: missing; nothing is frozen. Run the approve command once, even with no tests yet`);
     return count;
   }
   let approved;
@@ -295,6 +391,7 @@ function checkAcceptance(root, cfg, problems) {
   for (const k of g.changed) problems.push(`${keyPath(cfg, k)}: changed since approval`);
   for (const k of g.removed) problems.push(`${keyPath(cfg, k)}: removed since approval`);
   checkPending(root, cfg, approved, readPendingSnapshot(root, cfg), problems);
+  for (const rel of readInternalList(root, cfg)) if (!existsSync(join(root, rel))) problems.push(`${cfg.internal}: ${rel} does not exist`);
   return count;
 }
 
@@ -307,8 +404,11 @@ function approveAcceptance(root, cfg, yes) {
   const f = diff(approved ?? {}, hashes);
   const g = diff(unreadable ? {} : readGuardSnapshot(root, cfg), guard);
   const [added, changed, removed] = ['added', 'changed', 'removed'].map((k) => [...f[k], ...g[k]]);
-  const result = { count: Object.keys(hashes).length, added, changed, removed, unreadable, written: false };
-  if ((changed.length > 0 || removed.length > 0 || unreadable) && !yes) return result;
+  // Drivers sit behind the DSL and decide no expected value: a driver-only change re-approves without --yes, as long as
+  // the acceptance suite's results do not change (the approver runs it; CI runs it again).
+  const driversOnly = [...changed, ...removed].length > 0 && [...changed, ...removed].every((k) => k.startsWith(DRIVERS_KEY));
+  const result = { count: Object.keys(hashes).length, added, changed, removed, unreadable, driversOnly, written: false };
+  if ((changed.length > 0 || removed.length > 0 || unreadable) && !yes && !driversOnly) return result;
   mkdirSync(join(root, dirname(cfg.manifest)), { recursive: true });
   writeFileSync(join(root, cfg.manifest), `${JSON.stringify({ files: hashes, guard, pending: readPendingList(root, cfg) }, null, 2)}\n`);
   return { ...result, written: true };
@@ -334,10 +434,11 @@ function findRoot(from) {
 
 function run(argv) {
   const yes = argv.includes('--yes');
-  const [cmd = 'check', rootArg] = argv.filter((a) => a !== '--yes');
+  const strict = argv.includes('--strict');
+  const [cmd = 'check', rootArg] = argv.filter((a) => a !== '--yes' && a !== '--strict');
   const root = rootArg ? resolve(rootArg) : findRoot(process.cwd());
   if (cmd !== 'check' && cmd !== 'approve-acceptance') {
-    console.error('usage: node .claude/atdd/scripts/verify-guard.mjs <check|approve-acceptance> [root] [--yes]');
+    console.error('usage: node .claude/atdd/scripts/verify-guard.mjs <check|approve-acceptance> [root] [--yes] [--strict]');
     return 2;
   }
   let cfg;
@@ -370,6 +471,7 @@ function run(argv) {
       return 1;
     }
     // A claim, not proof: anything can fake a terminal (`script`). Who really approved is settled by verify-commits in CI.
+    if (r.driversOnly && !yes) console.log('guard: driver-only change; approved without --yes. The acceptance suite must pass and fail exactly as before.');
     const by = terminal ? 'terminal' : seat.agent;
     mkdirSync(join(root, dirname(APPROVAL_LOG)), { recursive: true });
     appendFileSync(
@@ -380,8 +482,13 @@ function run(argv) {
     return 0;
   }
   const problems = [];
+  const report = () => {
+    for (const link of [...symlinks].sort()) problems.push(`${toRel(root, link)}: symbolic link; the guard neither scans nor freezes it (replace it with the file)`);
+  };
+  if (strict && !existsSync(join(root, CONFIG))) problems.push(`${CONFIG}: missing; CI needs the kit installed`);
   const scanned = checkTests(root, cfg, problems);
-  const accepted = checkAcceptance(root, cfg, problems);
+  const accepted = checkAcceptance(root, cfg, problems, strict);
+  report();
   if (problems.length > 0) {
     for (const p of problems) console.error(`guard: ${p}`);
     return 1;

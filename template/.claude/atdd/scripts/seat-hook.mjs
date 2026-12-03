@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // PreToolUse hook (Bash|Edit|Write|MultiEdit|NotebookEdit). Ties authority to the operator seat
-// (.claude/atdd/operator-seat.json), using the calling agent's type that Claude Code passes to hooks:
-//   - only the agent holding the seat runs the approve command; once the human takes the seat back, it cannot. A human
-//     approves from their own terminal, where this hook does not run.
-//   - nobody through Claude Code writes .claude/** (seat, config, manifest, scripts, roles, agents, skills, settings),
-//     the waivers file or the CI workflow .github/workflows/atdd.yml. The human edits them by hand.
-//   - an agent writes only its own memory, .claude/agent-memory/<its name>/.
+// (.claude/atdd/operator-seat.json), using the calling agent's type that Claude Code passes to hooks.
+//   - The seat agent may do what the human operator may (approve, edit config, skills, waivers, any agent's memory),
+//     except change roles: the seat, roles.yaml, agent definitions, signer lists, the guard's scripts, settings and
+//     the CI workflow stay with the human. Once the human takes the seat back, that agent is an ordinary agent again.
+//   - Every other agent, and the main session, writes none of .claude/** or the waivers file, bar its own memory.
+//   - approved.json and approvals.log are written only by the approve command.
 // Exit 2 blocks the call and tells the agent why; exit 0 lets it through. Any error blocks (fails closed).
 // This is a seatbelt for a cooperative agent, not a sandbox: the backstop is CI (atdd-crew check and verify-commits,
 // run from a pinned release). Imports only `node:` built-ins.
@@ -16,9 +16,15 @@ const CONFIG = '.claude/atdd/config.json';
 const SEAT = '.claude/atdd/operator-seat.json';
 const MEMORY = '.claude/agent-memory/';
 const WORKFLOW = '.github/workflows/atdd.yml'; // the CI check that backs this hook up
+// Who does what: changing any of these changes someone's role or the enforcement itself, so only the human does.
+const ROLE_FILES = [SEAT, '.claude/atdd/roles.yaml', '.claude/atdd/allowed_signers', '.claude/atdd/agent_signers', '.claude/settings.json', '.claude/settings.local.json', WORKFLOW];
+const ROLE_DIRS = ['.claude/agents/', '.claude/atdd/scripts/'];
+const GUARD_WRITTEN = ['.claude/atdd/approved.json', '.claude/atdd/approvals.log'];
+// The same, as text in a shell command; also `.claude` or `.claude/atdd` named whole, or through a glob.
+const ROLE_TEXT = /operator-seat|roles\.yaml|allowed_signers|agent_signers|atdd\/scripts|verify-guard|seat-hook|\bagents\/|settings(?:\.local)?\.json|atdd\.yml|approved\.json|approvals\.log|\.claude(?:\/atdd)?\/?(?=$|[\s'"*?;|&)])|\.c[\w-]*[*?[]|\.claude\/(?:atdd\/)?[^\s'"]*[*?[]/;
 // shortcut: Bash is read as text, so a command that builds a path at run time (variables, a script it wrote) gets past;
 // CI is the backstop. Upgrade to a sandboxed shell if agents must be contained, not just kept honest.
-const WRITE_VERB = /\btee\b|\bsed\s+-i|\bperl\s+-i|\b(?:mv|cp|rm|ln|truncate|chmod|chown|install|dd|touch|mkdir|rsync|unlink)\b|writeFile|appendFile|\bnode\s+(?:-e|--eval|-p)|\bpython3?\s+-c|\bgit\s+(?:checkout|restore|reset|apply|stash|mv|rm|clean)\b|\bcd\b|\bpushd\b/;
+const WRITE_VERB = /\btee\b|\bsed\s+-i|\bperl\s+-i|\b(?:mv|cp|rm|ln|truncate|chmod|chown|install|dd|touch|mkdir|rsync|unlink|find)\b|writeFile|appendFile|\bnode\s+(?:-e|--eval|-p)|\bpython3?\s+-c|\bgit\s+(?:checkout|restore|reset|apply|stash|mv|rm|clean)\b|\bcd\b|\bpushd\b/;
 const REDIRECT = /(?<![0-9&<])>>?\|?\s*([^\s;&|)]+)/g;
 
 const block = (why) => {
@@ -51,7 +57,18 @@ const readJson = (file, fallback) => {
   }
 };
 
+const readText = (file) => {
+  try {
+    return readFileSync(file, 'utf8');
+  } catch {
+    return '';
+  }
+};
+
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const isRole = (rel) => rel === '.claude' || rel === '.claude/atdd' || ROLE_FILES.includes(rel) || ROLE_DIRS.some((d) => rel.startsWith(d) || `${rel}/` === d);
+const CALLS_GUARD = /approve-acceptance|approve:acceptance|verify-guard/g;
+const count = (text) => (String(text ?? '').match(CALLS_GUARD) ?? []).length;
 
 function main(input) {
   const tool = input.tool_name;
@@ -63,17 +80,21 @@ function main(input) {
   const roots = [...new Set([project, findRoot(cwd)].filter(Boolean).map(real))];
   const rawSeat = readJson(join(project, SEAT), {});
   const seatAgent = rawSeat?.holder === 'agent' && typeof rawSeat.agent === 'string' && rawSeat.agent ? rawSeat.agent : null;
+  const operator = Boolean(agent && agent === seatAgent);
   const config = readJson(join(project, CONFIG), {});
   const waivers = posix.normalize(String(config?.paths?.waivers ?? 'tests/waivers.json').replace(/\\/g, '/'));
   const who = agent ? `agent "${agent}"` : 'the main session';
 
   /** Why repo-relative posix path `rel` is off limits to the caller, or null. */
   const forbidden = (rel) => {
+    if (GUARD_WRITTEN.includes(rel)) return `${rel} is written only by the approve command`;
+    if (isRole(rel)) return `${rel} decides roles or enforces them; only the human changes it, by hand`;
+    if (operator) return null; // the seat agent may do what the human operator may, roles aside
     if (rel.startsWith(MEMORY)) {
       const owner = rel.slice(MEMORY.length).split('/')[0];
-      return owner === agent ? null : `${rel} is agent "${owner}"'s memory; only that agent writes it`;
+      return owner === agent ? null : `${rel} is agent "${owner}"'s memory; only that agent (or the operator) writes it`;
     }
-    if (rel === '.claude' || rel.startsWith('.claude/') || rel === waivers || rel === WORKFLOW) return `${rel} belongs to the human; edit it by hand, outside Claude Code`;
+    if (rel.startsWith('.claude/') || rel === waivers) return `${rel} belongs to the operator (${seatAgent ? `agent "${seatAgent}"` : 'the human'})`;
     return null;
   };
   /** Why an absolute path is off limits under any root, or null. */
@@ -88,50 +109,66 @@ function main(input) {
   };
 
   if (tool === 'Bash') {
-    const raw = String(args.command ?? '');
     // Collapse `//` and `/./` so path spellings cannot dodge the text match.
-    const command = raw.replace(/\/(?:\.?\/)+/g, '/');
+    const command = String(args.command ?? '').replace(/\/(?:\.?\/)+/g, '/');
 
-    // Approval: the approve-acceptance word, the configured approve command, or any verify-guard call not plainly `check`.
-    const approveWords = ['approve-acceptance', 'approve:acceptance'];
+    // Approval: the approve-acceptance word, the configured approve command (any package runner), or any verify-guard
+    // call that is not plainly `check`.
     const configured = String(config?.commands?.approve ?? '').trim();
-    const npmScript = configured.match(/\bnpm\s+run\s+(\S+)/)?.[1];
-    if (configured && !npmScript && !/verify-guard/.test(configured)) approveWords.push(configured);
+    const script = configured.match(/\b(?:npm|yarn|pnpm|bun)\s+(?:run(?:-script)?\s+)?(\S+)/)?.[1];
+    const flat = command.replace(/\s+/g, ' ');
     const approving =
-      approveWords.some((w) => command.includes(w)) ||
-      (npmScript && new RegExp(`\\brun\\s+${escape(npmScript)}(?![\\w:-])`).test(command)) ||
-      [...command.matchAll(/verify-guard(?:\.mjs)?(?![\w.-])/g)].some((m) => !/^\s+check\b/.test(command.slice(m.index + m[0].length)) && !/^\s*(?:$|[;&|)])/.test(command.slice(m.index + m[0].length)));
-    if (approving && (!seatAgent || agent !== seatAgent)) {
+      /approve-acceptance|approve:acceptance/.test(command) ||
+      (configured && !script && !/verify-guard/.test(configured) && flat.includes(configured.replace(/\s+/g, ' '))) ||
+      (script && new RegExp(`\\b(?:npm|yarn|pnpm|bun)\\s+(?:run(?:-script)?\\s+)?${escape(script)}(?![\\w:-])`).test(command)) ||
+      [...command.matchAll(/verify-gua\S*/g)].some((m) => {
+        const after = command.slice(m.index + m[0].length);
+        return !/\.test\./.test(m[0]) && !/^\s+check\b/.test(after) && !/^\s*(?:$|[;&|)])/.test(after);
+      });
+    if (approving && !operator) {
       block(
         `${who} may not approve: only the operator seat holder approves (${SEAT}: ${seatAgent ? `agent "${seatAgent}"` : 'the human, from a terminal'}). ` +
           'Stop and hand the approval to the operator.',
       );
     }
 
-    // Writes. Drop the caller's own memory paths (without `..`) first, then look for anything that names .claude or the waivers file.
+    // Writes, one command segment at a time, so `cd "$REPO" && node .claude/atdd/scripts/stories.mjs board` is fine.
     const own = agent ? new RegExp(`\\.claude/agent-memory/${escape(agent)}/(?![^\\s'"]*\\.\\.)[^\\s'"]*`, 'g') : null;
-    const rest = own ? command.replace(own, '') : command;
-    const sensitive = (text) => /\.claude\b|agent-memory|atdd\.yml|operator-seat|approved\.json|roles\.yaml|settings(?:\.local)?\.json|verify-guard|seat-hook/.test(text) || text.includes(waivers) || text.includes(basename(waivers));
+    const sensitive = operator
+      ? (text) => ROLE_TEXT.test(text)
+      : (text) => ROLE_TEXT.test(text) || /\.claude\b|agent-memory/.test(text) || text.includes(waivers) || text.includes(basename(waivers));
+    for (const segment of command.split(/&&|\|\||[;|\n]/)) {
+      const rest = own && !operator ? segment.replace(own, '') : segment;
+      const targets = [...rest.matchAll(REDIRECT)].map((m) => m[1]).filter((t) => t !== '/dev/null');
+      if ((WRITE_VERB.test(rest) && sensitive(rest)) || targets.some(sensitive)) {
+        block(`${who} may not change that from the shell: ${operator ? 'roles stay with the human' : `.claude/** and ${waivers} belong to the operator (an agent writes only its own memory)`}`);
+      }
+    }
     // A shell already inside .claude/ (a `cd` from an earlier call) writes there with bare file names.
     const inside = roots.some((r) => {
       const rel = relative(r, real(cwd)).split(sep).join('/');
-      return rel === '.claude' || (rel.startsWith('.claude/') && !(agent && rel.startsWith(`${MEMORY}${agent}`)));
+      if (rel !== '.claude' && !rel.startsWith('.claude/')) return false;
+      return operator ? isRole(rel) : !(agent && rel.startsWith(`${MEMORY}${agent}`));
     });
-    const targets = [...rest.matchAll(REDIRECT)].map((m) => m[1]).filter((t) => t !== '/dev/null');
-    if ((WRITE_VERB.test(rest) && sensitive(rest)) || targets.some(sensitive) || (inside && (WRITE_VERB.test(rest) || targets.length > 0))) {
-      block(`${who} may not change .claude/** or ${waivers} from the shell; they belong to the human (an agent writes only its own memory)`);
+    if (inside && (WRITE_VERB.test(command) || [...command.matchAll(REDIRECT)].some((m) => m[1] !== '/dev/null'))) {
+      block(`${who} may not write from inside ${cwd}; it belongs to ${operator ? 'the human' : 'the operator'}`);
     }
     return;
   }
 
   const file = args.file_path ?? args.notebook_path;
   if (typeof file === 'string' && file) {
-    const why = forbiddenAbs(isAbsolute(file) ? file : resolve(cwd, file));
+    const abs = isAbsolute(file) ? file : resolve(cwd, file);
+    const why = forbiddenAbs(abs);
     if (why) block(`${who} may not write it: ${why}`);
-    // A script that calls the approve command is a way round the Bash check; only docs may mention it.
-    const text = [args.content, args.new_string, args.new_source, ...(Array.isArray(args.edits) ? args.edits.map((e) => e?.new_string) : [])].join('\n');
-    if (!/\.mdx?$/i.test(file) && /approve-acceptance|approve:acceptance|verify-guard/.test(text)) {
-      block(`${who} may not write a file that calls the guard (${file}); the human wires up approval commands`);
+    // A script that newly calls the approve command is a way round the Bash check; only docs may mention it.
+    if (!operator && !/\.mdx?$/i.test(file)) {
+      const edits = [{ old_string: args.old_string, new_string: args.new_string }, ...(Array.isArray(args.edits) ? args.edits : [])];
+      const added =
+        tool === 'Write' || tool === 'NotebookEdit'
+          ? count(args.content ?? args.new_source) > count(readText(abs))
+          : edits.some((e) => count(e?.new_string) > count(e?.old_string));
+      if (added) block(`${who} may not write a file that calls the guard (${file}); the operator wires up approval commands`);
     }
   }
 }

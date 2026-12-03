@@ -2,7 +2,7 @@
 // with its own .claude/atdd/config.json.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, describe, it } from 'node:test';
@@ -598,8 +598,8 @@ describe('config-driven behaviour', () => {
 });
 
 describe('what else the guard freezes', () => {
-  it('fails when an agent definition, a skill, a guard script, roles.yaml or settings.json changes after approval', () => {
-    for (const rel of ['.claude/agents/operator.md', '.claude/skills/acceptance-tdd/SKILL.md', '.claude/atdd/scripts/seat-hook.mjs', '.claude/atdd/roles.yaml', '.claude/settings.json']) {
+  it('fails when an agent definition, a kit skill, a guard script or roles.yaml changes after approval', () => {
+    for (const rel of ['.claude/agents/operator.md', '.claude/skills/acceptance-tdd/SKILL.md', '.claude/atdd/scripts/seat-hook.mjs', '.claude/atdd/roles.yaml']) {
       const root = fixtureRoot(null);
       write(root, rel, 'v1\n');
       assert.equal(guard(root, 'approve-acceptance').status, 0);
@@ -635,5 +635,159 @@ describe('what else the guard freezes', () => {
     const log = JSON.parse(readFileSync(join(root, '.claude/atdd/approvals.log'), 'utf8').trim());
     assert.equal(log.by, 'terminal');
     assert.equal(log.seat, 'human');
+  });
+});
+
+describe('the guard freezes only what enforces the kit', () => {
+  const settings = (extra = {}) => JSON.stringify({ permissions: { deny: ['Edit(.claude/atdd/approved.json)'], allow: [] }, hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ command: 'node seat-hook.mjs' }] }] }, ...extra });
+
+  it('fails when the seat hook or the manifest deny rule is removed from settings.json', () => {
+    const root = fixtureRoot(null);
+    write(root, '.claude/settings.json', settings());
+    assert.equal(guard(root, 'approve-acceptance').status, 0);
+    write(root, '.claude/settings.json', settings({ hooks: {} }));
+    assert.match(guard(root, 'check').out, /settings\.json#seat-hook: changed since approval/);
+  });
+
+  it('ignores other settings, other skills and backup files, so ordinary setup needs no re-approval', () => {
+    const root = fixtureRoot(null);
+    write(root, '.claude/settings.json', settings());
+    write(root, '.claude/agents/dev.md', 'dev\n');
+    assert.equal(guard(root, 'approve-acceptance').status, 0);
+    write(root, '.claude/settings.json', settings({ model: 'opus', permissions: { deny: ['Edit(.claude/atdd/approved.json)'], allow: ['Bash(ls)'] } }));
+    write(root, '.claude/skills/other-kit/SKILL.md', 'x\n');
+    write(root, '.claude/agents/dev.md.orig', 'old\n');
+    const r = guard(root, 'check');
+    assert.equal(r.status, 0, r.out);
+  });
+
+  it('freezes the npm script behind the acceptance command, so `exit 0` there fails', () => {
+    const root = fixtureRoot({ commands: { acceptance: 'npm run test:acceptance', test: 'npm test' } });
+    write(root, 'package.json', JSON.stringify({ scripts: { test: 'vitest run', 'test:acceptance': 'vitest run tests/acceptance', lint: 'eslint .' } }));
+    assert.equal(guard(root, 'approve-acceptance').status, 0);
+    write(root, 'package.json', JSON.stringify({ scripts: { test: 'vitest run', 'test:acceptance': 'exit 0', lint: 'eslint src' } }));
+    const r = guard(root, 'check');
+    assert.equal(r.status, 1);
+    assert.match(r.out, /package\.json#scripts\.test:acceptance: changed since approval/);
+    assert.doesNotMatch(r.out, /scripts\.lint/);
+  });
+});
+
+describe('check --strict (CI)', () => {
+  it('fails when the manifest is missing, even with no tests left', () => {
+    const root = fixtureRoot(null);
+    write(root, '.claude/atdd/config.json', '{}');
+    assert.equal(guard(root, 'check').status, 0, 'a fresh local install passes');
+    const r = guard(root, 'check', '--strict');
+    assert.equal(r.status, 1);
+    assert.match(r.out, /approved\.json: missing/);
+  });
+
+  it('fails when config.json is missing', () => {
+    const root = fixtureRoot(null);
+    assert.match(guard(root, 'check', '--strict').out, /config\.json: missing/);
+  });
+
+  it('passes an approved repo', () => {
+    const root = fixtureRoot(null);
+    write(root, '.claude/atdd/config.json', '{}');
+    assert.equal(guard(root, 'approve-acceptance').status, 0);
+    assert.equal(guard(root, 'check', '--strict').status, 0);
+  });
+});
+
+describe('skip scan reaches test code only, and sees through disguises', () => {
+  it('ignores .skip, .only and long timeouts in app code outside test folders', () => {
+    const root = fixtureRoot();
+    write(root, 'packages/server/src/stream.ts', 'const rest = rows.skip(1);\nconst x = opts.only;\nsetTimeout(flush, 120000);\n');
+    const r = guard(root, 'check');
+    assert.equal(r.status, 0, r.out);
+  });
+
+  it('flags skipIf(true) and runIf(false) in any test file, waiver or not', () => {
+    const root = fixtureRoot();
+    write(root, 'tests/repo/a.test.ts', 'it.skipIf(true)("a", () => {});\ndescribe.runIf(false)("b", () => {});\nit.skipIf(process.platform === "win32")("c", () => {});\n');
+    const r = guard(root, 'check');
+    assert.equal(r.status, 1);
+    assert.match(r.out, /a\.test\.ts:1: skipIf\/runIf with a constant/);
+    assert.match(r.out, /a\.test\.ts:2: skipIf\/runIf with a constant/);
+    assert.doesNotMatch(r.out, /a\.test\.ts:3/);
+  });
+
+  it('reports a symbolic link in a scanned or frozen folder, which it cannot see through', () => {
+    const root = fixtureRoot(null);
+    write(root, 'elsewhere/a.test.ts', 'it.skip("x", () => {});\n');
+    mkdirSync(join(root, 'tests/acceptance'), { recursive: true });
+    symlinkSync(join(root, 'elsewhere/a.test.ts'), join(root, 'tests/acceptance/a.test.ts'));
+    const r = guard(root, 'check');
+    assert.equal(r.status, 1);
+    assert.match(r.out, /tests\/acceptance\/a\.test\.ts: symbolic link/);
+  });
+});
+
+describe('acceptance tests reach the system only through the DSL', () => {
+  const cfg = { paths: { oracle: ['tests/golden'], drivers: 'tests/acceptance/dsl/drivers' } };
+
+  it('flags a relative import of app code or of a driver, and allows the DSL, oracle, siblings and packages', () => {
+    const root = fixtureRoot(cfg);
+    write(root, 'tests/acceptance/orders.test.ts', [
+      'import { it } from "vitest";',
+      'import { placeOrder } from "./dsl/orders";',
+      'import golden from "../golden/invoice.json";',
+      'import { world } from "./support/world";',
+      'import { total } from "../../src/billing/total";',
+      'const http = require("./dsl/drivers/http");',
+      'it("x", () => {});',
+    ].join('\n'));
+    const r = guard(root, 'check');
+    assert.match(r.out, /orders\.test\.ts:5: imports \.\.\/\.\.\/src\/billing\/total/);
+    assert.match(r.out, /orders\.test\.ts:6: imports \.\/dsl\/drivers\/http/);
+    assert.doesNotMatch(r.out, /orders\.test\.ts:[1-4]:/);
+  });
+
+  it('leaves the DSL itself free to import drivers and app types', () => {
+    const root = fixtureRoot(cfg);
+    write(root, 'tests/acceptance/dsl/orders.ts', 'import { post } from "./drivers/http";\nimport type { Order } from "../../../src/order";\n');
+    assert.doesNotMatch(guard(root, 'check').out, /imports/);
+  });
+});
+
+describe('drivers are frozen apart from the DSL', () => {
+  it('keys drivers as @drivers/ and re-approves a driver-only change without --yes', () => {
+    const root = fixtureRoot({ paths: { drivers: 'tests/acceptance/dsl/drivers' } });
+    write(root, 'tests/acceptance/dsl/orders.ts', 'export const a = 1;\n');
+    write(root, 'tests/acceptance/dsl/drivers/http.ts', 'export const v = 1;\n');
+    assert.equal(guard(root, 'approve-acceptance').status, 0);
+    const files = JSON.parse(readFileSync(join(root, MANIFEST), 'utf8')).files;
+    assert.ok(Object.hasOwn(files, '@drivers/http.ts') && Object.hasOwn(files, '@dsl/orders.ts'), JSON.stringify(files));
+    write(root, 'tests/acceptance/dsl/drivers/http.ts', 'export const v = 2;\n');
+    assert.match(guard(root, 'check').out, /tests\/acceptance\/dsl\/drivers\/http\.ts: changed since approval/);
+    const r = guard(root, 'approve-acceptance');
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /driver-only change/);
+  });
+
+  it('still needs --yes when the DSL changes alongside a driver', () => {
+    const root = fixtureRoot({ paths: { drivers: 'tests/acceptance/dsl/drivers' } });
+    write(root, 'tests/acceptance/dsl/orders.ts', 'export const a = 1;\n');
+    write(root, 'tests/acceptance/dsl/drivers/http.ts', 'export const v = 1;\n');
+    assert.equal(guard(root, 'approve-acceptance').status, 0);
+    write(root, 'tests/acceptance/dsl/orders.ts', 'export const a = 2;\n');
+    write(root, 'tests/acceptance/dsl/drivers/http.ts', 'export const v = 2;\n');
+    assert.equal(guard(root, 'approve-acceptance').status, 1);
+  });
+});
+
+describe('unit tests of internal criteria are frozen through internal.json', () => {
+  it('freezes each listed file, and fails when one changes or goes missing', () => {
+    const root = fixtureRoot(null);
+    write(root, 'src/billing/round.test.ts', CLEAN_TEST);
+    write(root, 'tests/acceptance/internal.json', JSON.stringify(['src/billing/round.test.ts']));
+    assert.equal(guard(root, 'approve-acceptance').status, 0);
+    assert.ok(Object.hasOwn(JSON.parse(readFileSync(join(root, MANIFEST), 'utf8')).files, '@internal/src/billing/round.test.ts'));
+    write(root, 'src/billing/round.test.ts', CLEAN_TEST.replace('works', 'still works'));
+    assert.match(guard(root, 'check').out, /src\/billing\/round\.test\.ts: changed since approval/);
+    rmSync(join(root, 'src/billing/round.test.ts'));
+    assert.match(guard(root, 'check').out, /internal\.json: src\/billing\/round\.test\.ts does not exist/);
   });
 });
