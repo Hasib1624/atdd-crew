@@ -8,7 +8,7 @@ paths and config keys; if a file needs something not listed here, add it here fi
 An installable kit that gives any repository an acceptance-test-driven development
 (ATDD) workflow run by Claude Code: two orchestrator skills and six role agents,
 with a guard script that freezes approved acceptance tests. Extracted from a real
-project (TypeScript/Node); the original files are in the first commit.
+project (TypeScript/Node).
 
 ## Repository layout
 
@@ -20,9 +20,9 @@ atdd-crew/
   bin/atdd-crew.mjs         installer CLI (see "Installer")
   docs/design.md            this file
   template/                 copied as-is into the target repo root
+    .github/workflows/      atdd.yml (tests) atdd-trust.yml (the required trust check)
     .claude/
       agents/               product.md qa.md dev-planner.md dev.md framework-expert.md operator.md
-    .github/workflows/      atdd.yml (tests) atdd-trust.yml (the required trust check)
       skills/
         acceptance-tdd/SKILL.md, shared.md
         acceptance-tdd-batch/SKILL.md
@@ -39,35 +39,10 @@ atdd-crew/
   test/                     node --test files for the guard, stories script and installer
 ```
 
-## Renames (apply everywhere)
-
-| Source | Generic |
-|---|---|
-| agent `hasib`, "Hasib" | agent `operator`; prose "the operator" (a human name only via `config.json` `operator.name`) |
-| `.claude/agent-memory/hasib/` | `.claude/agent-memory/operator/` |
-| "Git Activity", project facts | "this project"; agents read `config.json` `project` and the docs it points to |
-| `.claude/roles.yaml`, `.claude/operator-seat.json`, `.claude/approvals.log` | `.claude/atdd/roles.yaml`, `.claude/atdd/operator-seat.json`, `.claude/atdd/approvals.log` |
-| `.claude/skills/README.md` | `.claude/atdd/README.md` |
-| `scripts/verify-guard.mjs`, `scripts/stories.mjs` | `.claude/atdd/scripts/verify-guard.mjs`, `.claude/atdd/scripts/stories.mjs` |
-| `npm run guard` | "the `guard` command" (`config.json` `commands.guard`) |
-| `npm run approve:acceptance` | "the `approve` command" (`commands.approve`) |
-| `npm test`, `npm run test:acceptance`, `test:pending`, `test:ui`, typecheck, lint | `commands.test`, `commands.acceptance`, `commands.acceptancePending`, `commands.ui`, `commands.typecheck`, `commands.lint`; an empty string means "skip this step" |
-| `docs/stories/`, `docs/requirements/`, `docs/requirements/22-acceptance.md`, `docs/architecture/conventions.md` | `paths.stories`, `paths.requirements`, `paths.criteria`, `paths.conventions` |
-| `tests/acceptance/` | `paths.acceptanceTests` |
-| `packages/test-helpers/src/acceptance/` (DSL + drivers) | `paths.dsl` |
-| oracle files (`fixtures.ts`, `golden.ts`, `git.ts`, `app-data.ts`, `fixtures/**/golden.json`) | `paths.oracle` (list of files or dirs) |
-| `perf/` | `paths.frozen` (extra frozen files or dirs; default `[]`) |
-| `tests/waivers.json` | `paths.waivers` |
-| framework list (Node 26, Fastify, React, Vitest...) | "the project's stack, as listed in `paths.conventions`" |
-| Sonnet 5.5 / Haiku 5.5 model ids | frontmatter `model: sonnet` (all agents) except `dev: haiku`; README says how to change |
-| `dave-farley` agent | not shipped |
+## Surfaces
 
 Surfaces stay `api`, `cli`, `ui`, `internal`. `ui` needs a browser driver; G0 until the
 project has one (`commands.ui` non-empty).
-
-Drop anything that only made sense in the source project: graphify, `/tmp` hook, launcher,
-milestone names (M0-M6), story numbers, specific FR/AC ids, Linux/Node version pins.
-Keep every rule, gate and guardrail; only make it project-neutral.
 
 ## Config: `.claude/atdd/config.json`
 
@@ -125,14 +100,11 @@ approval.
 
 ## Operator seat
 
-`operator-seat.json` default `{"holder": "human", "agent": "operator"}`. With
-`"holder": "agent"`, the `operator` agent takes every gate and question, as `roles.yaml`
-describes and runs the `approve` command itself. `seat-hook.mjs` (a PreToolUse hook) checks the calling agent's
-type against the seat file on every call, so only the seat agent approves and it loses that the moment the human
-takes the seat back. The human approves from their own terminal. While it holds the seat, the agent may do what the
-human operator may, except change roles or how they are enforced: the seat file, `config.json` (it decides what CI
-protects and runs), `roles.yaml`, `.claude/agents/**`, the signer lists, the guard's scripts, the settings files and
-every file in `.github/workflows/` stay with the human. Three copies of that list (the hook, `verify-commits`,
+What the seat is and what its agent may do: README, "The operator seat". The shipped
+`operator-seat.json` is `{"holder": "human", "agent": "operator"}`. The human-only list is: the seat file,
+`config.json` (it decides what CI protects and runs), `roles.yaml`, `.claude/agents/**`, the signer lists, the
+guard's scripts, the settings files, every file in `.github/workflows/`, and git's local hooks and config.
+`seat-hook.mjs` checks the calling agent's type against the seat file on every call. Three copies of that list (the hook, `verify-commits`,
 `human_only` in `roles.yaml`) are kept in step by `test/roles.test.mjs`. The hook checks each path against every
 repo root above it (each folder holding the config, and the project), so a decoy `config.json` planted inside
 `.claude/`, `.github/` or `tests/` changes nothing. Inside `<root>/.claude/worktrees/<name>/` only the worktree's own

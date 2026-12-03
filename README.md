@@ -129,7 +129,7 @@ Work on a short-lived branch and merge it through a pull request. The trust chec
 
 The operator is a seat, not a person. Who holds it is set in `.claude/atdd/operator-seat.json`.
 
-**`{"holder": "human"}`** is the default. Every gate and question comes to you, and you approve by running the `approve` command in your own terminal.
+**`{"holder": "human", "agent": "operator"}`** is the default. The `agent` name stays set so CI keeps protecting that agent's memory. Every gate and question comes to you, and you approve by running the `approve` command in your own terminal.
 
 **`{"holder": "agent", "agent": "operator"}`** runs unattended. The `operator` agent acts as you would:
 
@@ -268,13 +268,6 @@ node .claude/atdd/scripts/stories.mjs check | board | ac <id>
 - **Stack:** agents learn your stack from your conventions doc, not from the kit.
 - **Non-JavaScript projects:** the freeze works for any file. The scan for `.only`, `.skip` and raised timeouts reads only files matching `guard.codeFile`.
 - **Your own agents and skills:** add them freely. The guard freezes only the kit's own.
-
-## Upgrading
-
-1. Delete `<acceptanceTests>/.approved.json` if you still have it. The manifest is now `.claude/atdd/approved.json`.
-2. Rerun `init --force --ref <sha>`. Your old files are kept as `.orig`.
-3. The single workflow is now two files, `atdd.yml` and `atdd-trust.yml`. In your ruleset, make `atdd-trust` the required check in place of `trust`.
-4. Run the `approve` command once from your terminal with `--yes`. The guard now freezes more, and hashes text with LF line endings.
 
 ## Limits
 
