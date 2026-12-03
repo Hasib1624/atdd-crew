@@ -31,7 +31,7 @@ G0 gate and runs alone before the rest.
 
 - **Config first.** Read `.claude/atdd/config.json` and `.claude/atdd/operator-seat.json`
   and use their values everywhere below (paths, commands, who holds the operator seat).
-  If `config.json` is missing, stop and tell the user to run `npx github:Hasib1624/atdd-crew init` (or
+  If `config.json` is missing, stop and tell the user to run `npx github:Hasib1624/atdd-crew#<sha> init --ref <sha>` (or
   `node <kit>/bin/atdd-crew.mjs init`). Never hard-code a path or command from memory.
   An empty command is a skipped step (`../acceptance-tdd/shared.md`).
 - **Eligibility (countable).** Read `../acceptance-tdd/shared.md` first. Count

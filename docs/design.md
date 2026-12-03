@@ -22,6 +22,7 @@ atdd-crew/
   template/                 copied as-is into the target repo root
     .claude/
       agents/               product.md qa.md dev-planner.md dev.md framework-expert.md operator.md
+    .github/workflows/      atdd.yml (tests) atdd-trust.yml (the required trust check)
       skills/
         acceptance-tdd/SKILL.md, shared.md
         acceptance-tdd-batch/SKILL.md
@@ -129,23 +130,33 @@ approval.
 describes and runs the `approve` command itself. `seat-hook.mjs` (a PreToolUse hook) checks the calling agent's
 type against the seat file on every call, so only the seat agent approves and it loses that the moment the human
 takes the seat back. The human approves from their own terminal. While it holds the seat, the agent may do what the
-human operator may, except change roles: the seat file, `roles.yaml`, `.claude/agents/**`, the signer lists, the guard's
-scripts, the settings files and the CI workflow stay with the human. Other agents and the main session edit none of
+human operator may, except change roles or how they are enforced: the seat file, `config.json` (it decides what CI
+protects and runs), `roles.yaml`, `.claude/agents/**`, the signer lists, the guard's scripts, the settings files and
+every file in `.github/workflows/` stay with the human. Three copies of that list (the hook, `verify-commits`,
+`human_only` in `roles.yaml`) are kept in step by `test/roles.test.mjs`. The hook resolves each path against its
+nearest repo root, so a worktree (sibling, or under `.claude/worktrees/`) is protected as its own repo. Other agents and the main session edit none of
 `.claude/**` or the waivers file, bar their own memory; `approved.json` and `approvals.log` are written only by the
 approve command. The hook takes the project dir from `CLAUDE_PROJECT_DIR`, resolves symlinks, checks each segment of a
 shell command on its own, and fails closed (its settings entry ends `|| exit 2`).
 
-The hook is a seatbelt, not a sandbox: Bash is read as text. The trust anchor is CI (`.github/workflows/atdd.yml`,
-pinned to an atdd-crew commit). Its `trust` job runs on `pull_request_target` (the base branch's workflow), checks out
-the PR and runs only the pinned package from outside it: `check --strict` (a missing manifest or config fails) and
+The hook is a seatbelt, not a sandbox: Bash is read as text. The trust anchor is CI (`.github/workflows/atdd-trust.yml`,
+pinned to an atdd-crew commit). Its one job, `atdd-trust`, has one trigger, `pull_request_target` (the base branch's
+workflow), so no other event reports it as skipped; it checks out the PR and runs only the pinned package from outside
+it: `check --strict` (a missing manifest or config fails) and
 `verify-commits --github`, which requires every commit in merge-base..head that changes a protected path to carry a
 good signature from a key trusted at the base: `allowed_signers` (humans) for anything, `agent_signers` (the seat agent)
 for anything but role paths while an agent holds the seat. Merge commits count only for what differs from git's own
-automatic merge.
+automatic merge (renames off, so a moved file is listed under both names). Only SSH signatures count. With no
+`allowed_signers` it passes with a warning, unless an agent holds the seat. The operator agent's memory is protected
+whenever the seat file names it. With an agent seat, the agent key proves the commit was made on the operator's
+machine, not by which agent. `atdd.yml` (pushes and pull requests) runs the pinned guard, `stories.mjs check` and every
+command set in config (`test`, `typecheck`, `lint`, `acceptance`).
 
-The guard also hashes config.json, the waivers file, its scripts, `roles.yaml`, the agent definitions, the kit's skills,
-the seat-hook part of `settings.json` and the npm scripts behind the test commands. Drivers (`paths.drivers`) are keyed
-apart from the DSL, and a driver-only change re-approves without `--yes`. Unit tests of `internal` criteria are frozen
+The guard also hashes config.json, the waivers file, its scripts, `roles.yaml`, the kit's six agents and two skills,
+the seat-hook part of `settings.json`, the npm scripts behind the test commands (followed through the scripts they
+call, with pre/post hooks) and the runner settings in `package.json` (`jest`, `vitest`, ...). Drivers (`paths.drivers`)
+are keyed apart from the DSL; changing one needs `--yes` like any frozen file, since a driver can stub the system. The
+skip scan always covers the acceptance tests, DSL, drivers, oracle and frozen paths, whatever `guard.scanDirs` says. Unit tests of `internal` criteria are frozen
 through `<acceptanceTests>/internal.json`. Acceptance tests may import only the DSL, the oracle and their own folder.
 The skip scan reads test code only (test files, test folders, frozen paths), flags `skipIf(true)`/`runIf(false)`, and
 reports symlinks, which it neither follows nor hashes.
@@ -156,7 +167,7 @@ decisions.
 ## Installer: `bin/atdd-crew.mjs`
 
 ```
-npx github:Hasib1624/atdd-crew init [target-dir] [--force] [--dry-run]
+npx github:Hasib1624/atdd-crew#<sha> init [target-dir] --ref <sha> [--force] [--dry-run]
 node bin/atdd-crew.mjs init [target-dir] [--force] [--dry-run]
 node bin/atdd-crew.mjs doctor [target-dir]
 node bin/atdd-crew.mjs check [target-dir]
@@ -173,8 +184,8 @@ node bin/atdd-crew.mjs verify-commits [target-dir] (--base <ref> [--head <ref>] 
   write a first story, run `/acceptance-tdd-batch <id>`).
 - `doctor`: checks config parses, configured paths exist, commands are set, seat file
   valid; prints one line per problem, exit 1 on any.
-- `init --ref <sha>`: pins the CI workflow to that atdd-crew commit (default: the commit of the clone it runs from,
-  else the version tag, with a note). Replaces an older seat hook entry.
+- `init --ref <sha>`: pins the CI workflows to that atdd-crew commit (default: the commit of the clone it runs from;
+  not from a clone, e.g. through npx, `init` refuses without `--ref`). Replaces an older seat hook entry.
 - `check`: runs the package's own `verify-guard.mjs check --strict` on the target (CI uses this, so a repo cannot
   weaken it).
 - `verify-commits`: see Operator seat above; warns and passes when the base has no `allowed_signers`; `--github` reads

@@ -183,4 +183,14 @@ describe('stories.mjs criteria-v3: the surface lives in frontmatter, not in the 
     assert.match(r.out, /criterion 3 has its surface in the text/);
     assert.match(r.out, /surfaces names 9, which is not a criterion/);
   });
+
+  it('reads a story and criteria file saved with CRLF line endings the same as LF', () => {
+    const crlf = (t) => t.replace(/\n/g, '\r\n');
+    const root = project({ paths: { criteria: 'docs/crit.md' } }, {
+      'docs/crit.md': crlf('# C\n1. **Totals** add up\n'),
+      'docs/stories/001-a.md': crlf(story('001', 'depends: []\nacceptance: [1]\nformat: criteria-v3\nsurfaces: [1=api]\n', '## Acceptance criteria\n- [ ] 1 **Totals** add up\n')),
+    });
+    const r = stories(root, 'check');
+    assert.equal(r.status, 0, r.out);
+  });
 });

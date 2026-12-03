@@ -4,13 +4,13 @@
 #
 # Most of this is policy: the orchestrator enforces it by brief and by checking diffs. Enforced by tooling:
 #   - .claude/atdd/scripts/seat-hook.mjs (a PreToolUse hook): only the agent holding the operator seat runs the
-#     `approve` command. The seat agent may change what the human operator may (config, waivers, skills, any memory),
-#     except roles: nobody through Claude Code edits the seat file, this file, .claude/agents/**, the signer lists,
-#     the guard's scripts, .claude/settings*.json or .github/workflows/atdd.yml. Every other agent edits none of
-#     .claude/** or the waivers file, bar its own memory.
-#   - CI (.github/workflows/atdd.yml): the guard from a pinned atdd-crew release, and verify-commits: role changes need
-#     a human signature (.claude/atdd/allowed_signers); other protected changes need a human or, while an agent holds
-#     the seat, that agent's signature (.claude/atdd/agent_signers).
+#     `approve` command. The seat agent may change what the human operator may (waivers, skills, any memory),
+#     except roles and how they are enforced: nobody through Claude Code edits the seat file, config.json, this file,
+#     .claude/agents/**, the signer lists, the guard's scripts, .claude/settings*.json or .github/workflows/**.
+#     Every other agent edits none of .claude/** or the waivers file, bar its own memory.
+#   - CI (.github/workflows/atdd-trust.yml): the guard from a pinned atdd-crew release, and verify-commits: role
+#     changes need a human signature (.claude/atdd/allowed_signers); other protected changes need a human or, while an
+#     agent holds the seat, that agent's signature (.claude/atdd/agent_signers).
 #   - .claude/atdd/scripts/verify-guard.mjs: `approve-acceptance` needs a terminal (the human) unless an agent holds
 #     the seat; `check` fails when a frozen file, config.json or the waivers file changed since approval.
 #   - the `deny` rules in .claude/settings.json (edits to .claude/atdd/approved.json).
@@ -85,8 +85,9 @@ roles:
 # Applies to every role.
 never:
   - edit .claude/** (bar its own memory) or the waivers file, unless it holds the operator seat (blocked by the seat hook)
-  - change a role: the seat file, this file, .claude/agents/**, the signer lists, the guard's scripts, settings or the CI
-    workflow; only the human does, even when an agent holds the seat (blocked by the seat hook and CI)
+  - change a role or how roles are enforced: the seat file, config.json, this file, .claude/agents/**, the signer lists,
+    the guard's scripts, settings or any CI workflow; only the human does, even when an agent holds the seat (blocked
+    by the seat hook and CI)
   - push, unless the operator asks for it in that moment
   - weaken a frozen test
   - edit a test to match the implementation
@@ -181,9 +182,11 @@ assignments:
     when_agent:
       authority: everything the human operator may do, minus `human_only`
       human_only:            # roles stay with the human even when an agent holds the seat
-        - change who holds the seat, or any agent's role: the seat file, roles.yaml, .claude/agents/**
-        - change who is trusted or how roles are enforced: allowed_signers, agent_signers, the guard's scripts,
-          .claude/settings*.json, .github/workflows/atdd.yml
+        - change who holds the seat, or any agent's role: the seat file (operator-seat.json), roles.yaml,
+          .claude/agents/**
+        - change who is trusted or how roles are enforced: allowed_signers, agent_signers, the guard's scripts
+          (atdd/scripts/**), .claude/settings.json, .claude/settings.local.json, config.json (it decides what CI protects and runs), .github/workflows/** (a
+          workflow could fake the trust check)
         # all blocked by the seat hook; CI's verify-commits requires a human signature for them
       record: 'under `## Implementation notes` as "approved by <agent> (operator)"'
       escalate_to: human   # anything in human_only, or no basis in memory/docs

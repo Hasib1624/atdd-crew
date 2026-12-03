@@ -48,7 +48,7 @@ const criteriaFile = raw.criteria ? join(root, raw.criteria) : null;
 const norm = (s) => s.replace(/\s+/g, ' ').trim();
 
 function parseStory(file) {
-  const text = readFileSync(join(storiesDir, file), 'utf8');
+  const text = readFileSync(join(storiesDir, file), 'utf8').replace(/\r\n/g, '\n'); // a Windows checkout reads the same
   const m = text.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n/);
   if (!m) throw new Error(`${file}: no frontmatter`);
   const fm = {};
@@ -76,7 +76,7 @@ function loadAcs() {
   const acs = new Map();
   if (!criteriaFile) return acs;
   let cur = null;
-  for (const line of readFileSync(criteriaFile, 'utf8').split('\n')) {
+  for (const line of readFileSync(criteriaFile, 'utf8').split(/\r?\n/)) {
     const h = line.match(/^(\d+)\. \*\*/);
     if (h) { cur = { n: Number(h[1]), raw: [] }; acs.set(cur.n, cur); }
     else if (/^#{1,4} /.test(line)) cur = null;

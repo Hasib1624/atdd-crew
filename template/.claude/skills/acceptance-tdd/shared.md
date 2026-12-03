@@ -154,8 +154,9 @@ Approved tests are **frozen**, and so are the DSL under
 `paths.dsl` and the drivers under `paths.drivers` (inside the DSL when unset): the `guard` command hashes them, because a
 frozen test that calls a mutable `expectInvoiceTotal` is not a frozen specification. A
 DSL change by `qa` goes through G7 with the diff of the changed functions. A driver-only change (a protocol or UI
-refactor behind the DSL) re-approves without `--yes`, provided the acceptance suite passes and fails exactly as before;
-run it before and after and show both results. Acceptance tests may import only the DSL, the oracle and files in their
+refactor behind the DSL) needs `--yes` like any frozen change, because a driver can stub the system and turn a red
+test green: run the acceptance suite before and after, show both results, and approve only when it passes and fails
+exactly as before. Acceptance tests may import only the DSL, the oracle and files in their
 own folder; the guard fails a test that imports app code or a driver. The oracle
 is frozen too: every file or directory in `paths.oracle` (including golden files),
 because they decide the expected values, as is anything in `paths.frozen`. Changing
@@ -244,5 +245,14 @@ criterion ID in the message. The orchestrator proposes the commit (message and f
 list) and the operator approves it; do not start the next criterion with the previous
 one uncommitted, so stop and wait. If the operator declines, continue only on their
 explicit instruction and record the uncommitted state under `## Implementation
-notes`. The commit includes `.claude/atdd/approved.json` and `pending.json`. Work on a short-lived branch or on `main`, as the
-operator prefers. Never push.
+notes`. The commit includes `.claude/atdd/approved.json` and `pending.json`. Work on a short-lived branch and merge it
+through a pull request: CI's trust check runs only on pull requests, so a commit straight to `main` is never checked.
+Never push unless the operator asks.
+
+Who signs: CI (`verify-commits`) rejects a commit that changes a protected path (`approved.json`, `pending.json`, the
+acceptance tests, DSL, drivers, oracle, frozen files, waivers, `.claude/**`) without a trusted SSH signature.
+- Human seat: the commit is signed with the human's key (a security key asks for a touch on each commit). If the
+  human is away, leave the commit for them; do not sign with a key you were not given.
+- Agent seat: the commit is signed with the operator agent's key from `.claude/atdd/agent_signers`. That signature
+  proves only that the commit was made on the operator's machine, not which agent made it.
+- Role paths (see `human_only` in `roles.yaml`, `config.json` among them) need the human's key whoever holds the seat.

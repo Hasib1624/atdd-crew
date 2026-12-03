@@ -36,7 +36,7 @@ on a smaller, faster model: give it one plan step at a time (see `shared.md` §6
 
 First read `.claude/atdd/config.json` and `.claude/atdd/operator-seat.json` and use
 their values everywhere below (paths, commands, who holds the operator seat). If
-`config.json` is missing, stop and tell the user to run `npx github:Hasib1624/atdd-crew init` (or
+`config.json` is missing, stop and tell the user to run `npx github:Hasib1624/atdd-crew#<sha> init --ref <sha>` (or
 `node <kit>/bin/atdd-crew.mjs init`). Never hard-code a path or command from memory.
 
 Input is a story reference (an id, a number, a path, or a title) or a

@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // PreToolUse hook (Bash|Edit|Write|MultiEdit|NotebookEdit). Ties authority to the operator seat
 // (.claude/atdd/operator-seat.json), using the calling agent's type that Claude Code passes to hooks.
-//   - The seat agent may do what the human operator may (approve, edit config, skills, waivers, any agent's memory),
-//     except change roles: the seat, roles.yaml, agent definitions, signer lists, the guard's scripts, settings and
-//     the CI workflow stay with the human. Once the human takes the seat back, that agent is an ordinary agent again.
+//   - The seat agent may do what the human operator may (approve, edit skills, waivers, any agent's memory), except
+//     change roles or how they are enforced: the seat, config.json (it decides what CI checks), roles.yaml, agent
+//     definitions, signer lists, the guard's scripts, settings and every CI workflow stay with the human. Once the human takes the seat back, that agent is an ordinary agent again.
 //   - Every other agent, and the main session, writes none of .claude/** or the waivers file, bar its own memory.
 //   - approved.json and approvals.log are written only by the approve command.
 // Exit 2 blocks the call and tells the agent why; exit 0 lets it through. Any error blocks (fails closed).
@@ -15,17 +15,22 @@ import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } fr
 const CONFIG = '.claude/atdd/config.json';
 const SEAT = '.claude/atdd/operator-seat.json';
 const MEMORY = '.claude/agent-memory/';
-const WORKFLOW = '.github/workflows/atdd.yml'; // the CI check that backs this hook up
 // Who does what: changing any of these changes someone's role or the enforcement itself, so only the human does.
-const ROLE_FILES = [SEAT, '.claude/atdd/roles.yaml', '.claude/atdd/allowed_signers', '.claude/atdd/agent_signers', '.claude/settings.json', '.claude/settings.local.json', WORKFLOW];
-const ROLE_DIRS = ['.claude/agents/', '.claude/atdd/scripts/'];
+// Every workflow, not only atdd's: a workflow added by a PR could report a job under the trust check's name.
+// Kept in step with ROLE_PATHS in bin/atdd-crew.mjs and human_only in roles.yaml by a test.
+const ROLE_FILES = [SEAT, CONFIG, '.claude/atdd/roles.yaml', '.claude/atdd/allowed_signers', '.claude/atdd/agent_signers', '.claude/settings.json', '.claude/settings.local.json'];
+const ROLE_DIRS = ['.claude/agents/', '.claude/atdd/scripts/', '.github/workflows/'];
 const GUARD_WRITTEN = ['.claude/atdd/approved.json', '.claude/atdd/approvals.log'];
 // The same, as text in a shell command; also `.claude` or `.claude/atdd` named whole, or through a glob.
-const ROLE_TEXT = /operator-seat|roles\.yaml|allowed_signers|agent_signers|atdd\/scripts|verify-guard|seat-hook|\bagents\/|settings(?:\.local)?\.json|atdd\.yml|approved\.json|approvals\.log|\.claude(?:\/atdd)?\/?(?=$|[\s'"*?;|&)])|\.c[\w-]*[*?[]|\.claude\/(?:atdd\/)?[^\s'"]*[*?[]/;
+// A bare `agents/` or `settings.json` only counts under .claude (a shell standing inside .claude is checked apart).
+const ROLE_TEXT = /operator-seat|roles\.yaml|allowed_signers|agent_signers|atdd\/scripts|atdd\/config\.json|verify-guard|seat-hook|\.claude\/agents\b|\.claude\/settings(?:\.local)?\.json|\.github\/workflows|\.github\/?(?=$|[\s'"*?;|&)])|\.g[\w-]*[*?[]|approved\.json|approvals\.log|\.claude(?:\/atdd)?\/?(?=$|[\s'"*?;|&)])|\.c[\w-]*[*?[]|\.claude\/(?:atdd\/)?[^\s'"]*[*?[]/;
 // shortcut: Bash is read as text, so a command that builds a path at run time (variables, a script it wrote) gets past;
 // CI is the backstop. Upgrade to a sandboxed shell if agents must be contained, not just kept honest.
 const WRITE_VERB = /\btee\b|\bsed\s+-i|\bperl\s+-i|\b(?:mv|cp|rm|ln|truncate|chmod|chown|install|dd|touch|mkdir|rsync|unlink|find)\b|writeFile|appendFile|\bnode\s+(?:-e|--eval|-p)|\bpython3?\s+-c|\bgit\s+(?:checkout|restore|reset|apply|stash|mv|rm|clean)\b|\bcd\b|\bpushd\b/;
-const REDIRECT = /(?<![0-9&<])>>?\|?\s*([^\s;&|)]+)/g;
+// Any output redirect: `>`, `>>`, `>|`, `1>`, `2>>`, `&>`, `&>>`, `3>` (an `exec 3>file`); not `2>&1` (a target of &N).
+const REDIRECT = /(?<![<])(?:\d+|&)?>>?\|?\s*([^\s;&|)]+)/g;
+// A path into a worktree under .claude/ (Claude Code keeps its own in .claude/worktrees/<name>/).
+const IN_WORKTREE = /[^\s'"]*\.claude\/worktrees\/[^\s'"]+/g;
 
 const block = (why) => {
   process.stderr.write(`atdd seat-hook: ${why}\n`);
@@ -66,7 +71,7 @@ const readText = (file) => {
 };
 
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const isRole = (rel) => rel === '.claude' || rel === '.claude/atdd' || ROLE_FILES.includes(rel) || ROLE_DIRS.some((d) => rel.startsWith(d) || `${rel}/` === d);
+const isRole = (rel) => rel === '.claude' || rel === '.claude/atdd' || rel === '.github' || ROLE_FILES.includes(rel) || ROLE_DIRS.some((d) => rel.startsWith(d) || `${rel}/` === d);
 const CALLS_GUARD = /approve-acceptance|approve:acceptance|verify-guard/g;
 const count = (text) => (String(text ?? '').match(CALLS_GUARD) ?? []).length;
 
@@ -78,6 +83,11 @@ function main(input) {
   // The project dir is authoritative (a subagent's cwd may be /tmp or a worktree); the cwd's own root is checked too.
   const project = process.env.CLAUDE_PROJECT_DIR ? resolve(process.env.CLAUDE_PROJECT_DIR) : findRoot(cwd) ?? resolve(cwd);
   const roots = [...new Set([project, findRoot(cwd)].filter(Boolean).map(real))];
+  // The repo a path belongs to: the nearest root above it (a nested or sibling worktree is its own repo), else roots.
+  const rootsFor = (abs) => {
+    const near = findRoot(dirname(real(abs)));
+    return near ? [real(near)] : roots;
+  };
   const rawSeat = readJson(join(project, SEAT), {});
   const seatAgent = rawSeat?.holder === 'agent' && typeof rawSeat.agent === 'string' && rawSeat.agent ? rawSeat.agent : null;
   const operator = Boolean(agent && agent === seatAgent);
@@ -99,7 +109,7 @@ function main(input) {
   };
   /** Why an absolute path is off limits under any root, or null. */
   const forbiddenAbs = (abs) => {
-    for (const r of roots) {
+    for (const r of rootsFor(abs)) {
       const rel = relative(r, real(abs)).split(sep).join('/');
       if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) continue;
       const why = forbidden(rel);
@@ -110,21 +120,35 @@ function main(input) {
 
   if (tool === 'Bash') {
     // Collapse `//` and `/./` so path spellings cannot dodge the text match.
-    const command = String(args.command ?? '').replace(/\/(?:\.?\/)+/g, '/');
+    // A path into a nested worktree is that worktree's own file, not .claude/: resolve it on disk (symlinks too) and
+    // keep it in the text only when it really lands somewhere protected.
+    const command = String(args.command ?? '')
+      .replace(/\/(?:\.?\/)+/g, '/')
+      .replace(IN_WORKTREE, (tok) => {
+        const abs = isAbsolute(tok) ? tok : resolve(cwd, tok);
+        const near = findRoot(dirname(real(abs)));
+        return near && !roots.includes(real(near)) && !forbiddenAbs(abs) ? 'worktree-path' : tok;
+      });
+    // Text that only searches or describes: a quoted commit message with nothing to expand, or a whole command of grep/rg calls.
+    // Anything that can run text as a command (a shell, eval, xargs, $(...)) keeps the full check.
+    const runsText = /\b(?:sh|bash|zsh|dash|eval|xargs|source|exec|node|python3?|perl|env)\b|\$\(|`/.test(command);
+    const said = runsText ? command : command.replace(/(\bgit\s+commit\b[^;&|\n]*?\s-m\s*)(?:'[^']*'|"[^"$`\\]*")/g, "$1''");
+    const searching = !runsText && command.split(/&&|\|\||[;|\n]/).every((seg) => /^\s*(?:grep|egrep|fgrep|rg|ag|git\s+(?:log|show|diff|grep|blame))\b/.test(seg));
 
     // Approval: the approve-acceptance word, the configured approve command (any package runner), or any verify-guard
     // call that is not plainly `check`.
     const configured = String(config?.commands?.approve ?? '').trim();
     const script = configured.match(/\b(?:npm|yarn|pnpm|bun)\s+(?:run(?:-script)?\s+)?(\S+)/)?.[1];
-    const flat = command.replace(/\s+/g, ' ');
+    const flat = said.replace(/\s+/g, ' ');
     const approving =
-      /approve-acceptance|approve:acceptance/.test(command) ||
-      (configured && !script && !/verify-guard/.test(configured) && flat.includes(configured.replace(/\s+/g, ' '))) ||
-      (script && new RegExp(`\\b(?:npm|yarn|pnpm|bun)\\s+(?:run(?:-script)?\\s+)?${escape(script)}(?![\\w:-])`).test(command)) ||
-      [...command.matchAll(/verify-gua\S*/g)].some((m) => {
-        const after = command.slice(m.index + m[0].length);
-        return !/\.test\./.test(m[0]) && !/^\s+check\b/.test(after) && !/^\s*(?:$|[;&|)])/.test(after);
-      });
+      !searching &&
+      (/approve-acceptance|approve:acceptance/.test(said) ||
+        (configured && !script && !/verify-guard/.test(configured) && flat.includes(configured.replace(/\s+/g, ' '))) ||
+        (script && new RegExp(`\\b(?:npm|yarn|pnpm|bun)\\s+(?:run(?:-script)?\\s+)?${escape(script)}(?![\\w:-])`).test(said)) ||
+        [...said.matchAll(/verify-gua\S*/g)].some((m) => {
+          const after = said.slice(m.index + m[0].length);
+          return !/\.test\./.test(m[0]) && !/^\s+check\b/.test(after) && !/^\s*(?:$|[;&|)])/.test(after);
+        }));
     if (approving && !operator) {
       block(
         `${who} may not approve: only the operator seat holder approves (${SEAT}: ${seatAgent ? `agent "${seatAgent}"` : 'the human, from a terminal'}). ` +
@@ -137,20 +161,21 @@ function main(input) {
     const sensitive = operator
       ? (text) => ROLE_TEXT.test(text)
       : (text) => ROLE_TEXT.test(text) || /\.claude\b|agent-memory/.test(text) || text.includes(waivers) || text.includes(basename(waivers));
-    for (const segment of command.split(/&&|\|\||[;|\n]/)) {
+    // Split on && || ; | and newlines, but not the | of a `>|` redirect.
+    for (const segment of command.split(/&&|\|\||(?<!>)\||[;\n]/)) {
       const rest = own && !operator ? segment.replace(own, '') : segment;
-      const targets = [...rest.matchAll(REDIRECT)].map((m) => m[1]).filter((t) => t !== '/dev/null');
+      const targets = [...rest.matchAll(REDIRECT)].map((m) => m[1]).filter((t) => t !== '/dev/null' && !t.startsWith('&'));
       if ((WRITE_VERB.test(rest) && sensitive(rest)) || targets.some(sensitive)) {
         block(`${who} may not change that from the shell: ${operator ? 'roles stay with the human' : `.claude/** and ${waivers} belong to the operator (an agent writes only its own memory)`}`);
       }
     }
-    // A shell already inside .claude/ (a `cd` from an earlier call) writes there with bare file names.
-    const inside = roots.some((r) => {
+    // A shell already inside a protected folder (a `cd` from an earlier call) writes there with bare file names.
+    const inside = rootsFor(join(cwd, 'x')).some((r) => {
       const rel = relative(r, real(cwd)).split(sep).join('/');
-      if (rel !== '.claude' && !rel.startsWith('.claude/')) return false;
-      return operator ? isRole(rel) : !(agent && rel.startsWith(`${MEMORY}${agent}`));
+      if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) return false;
+      return Boolean(forbidden(rel) || forbidden(`${rel}/x`));
     });
-    if (inside && (WRITE_VERB.test(command) || [...command.matchAll(REDIRECT)].some((m) => m[1] !== '/dev/null'))) {
+    if (inside && (WRITE_VERB.test(command) || [...command.matchAll(REDIRECT)].some((m) => m[1] !== '/dev/null' && !m[1].startsWith('&')))) {
       block(`${who} may not write from inside ${cwd}; it belongs to ${operator ? 'the human' : 'the operator'}`);
     }
     return;

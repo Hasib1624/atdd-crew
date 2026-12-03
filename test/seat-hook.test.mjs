@@ -68,8 +68,8 @@ describe('approval follows the seat', () => {
 });
 
 describe('the operator seat agent acts for the human, roles aside', () => {
-  const ROLE = ['.claude/atdd/operator-seat.json', '.claude/atdd/roles.yaml', '.claude/atdd/allowed_signers', '.claude/atdd/agent_signers', '.claude/atdd/scripts/verify-guard.mjs', '.claude/agents/dev.md', '.claude/settings.json', '.claude/settings.local.json', '.github/workflows/atdd.yml'];
-  const OPERATOR = ['.claude/atdd/config.json', 'tests/waivers.json', '.claude/skills/acceptance-tdd/SKILL.md', '.claude/agent-memory/qa/notes.md'];
+  const ROLE = ['.claude/atdd/operator-seat.json', '.claude/atdd/roles.yaml', '.claude/atdd/allowed_signers', '.claude/atdd/agent_signers', '.claude/atdd/scripts/verify-guard.mjs', '.claude/agents/dev.md', '.claude/settings.json', '.claude/settings.local.json', '.claude/atdd/config.json', '.github/workflows/atdd.yml', '.github/workflows/atdd-trust.yml', '.github/workflows/fake-trust.yml'];
+  const OPERATOR = ['tests/waivers.json', '.claude/skills/acceptance-tdd/SKILL.md', '.claude/agent-memory/qa/notes.md'];
 
   it('blocks everyone, the seat agent included, from files that decide or enforce roles', () => {
     const root = repo(AGENT_SEAT);
@@ -89,10 +89,16 @@ describe('the operator seat agent acts for the human, roles aside', () => {
     }
   });
 
-  it('lets the seat agent edit config, waivers, skills and any memory, as the human could', () => {
+  it('lets the seat agent edit waivers, skills and any memory, as the human could', () => {
     const root = repo(AGENT_SEAT);
     for (const rel of OPERATOR) assert.equal(call(root, 'operator', 'Write', { file_path: rel, content: 'x' }).status, 0, rel);
-    assert.equal(call(root, 'operator', 'Bash', { command: "sed -i 's/a/b/' .claude/atdd/config.json" }).status, 0);
+    assert.equal(call(root, 'operator', 'Bash', { command: "sed -i 's/a/b/' tests/waivers.json" }).status, 0);
+  });
+
+  it('keeps config.json with the human: it decides what CI protects and runs', () => {
+    const root = repo(AGENT_SEAT);
+    assert.equal(call(root, 'operator', 'Bash', { command: "sed -i 's/a/b/' .claude/atdd/config.json" }).status, 2);
+    assert.equal(call(root, 'operator', 'Bash', { command: 'cp x .github/workflows/trust.yml' }).status, 2);
   });
 
   it('takes those rights away once the human holds the seat', () => {
@@ -161,6 +167,9 @@ describe('ways round the text match that are closed', () => {
   it('blocks approval built from pieces, wrapped in script, or through the configured npm script', () => {
     const root = repo({ holder: 'human' });
     for (const command of [
+      'grep x README.md | sh -c "node .claude/atdd/scripts/verify-guard.mjs approve-acceptance"',
+      'git commit -m "$(node .claude/atdd/scripts/verify-guard.mjs approve-acceptance)"',
+      "git commit -m 'x' && npm run approve:acceptance",
       'node .claude/atdd/scripts/verify-guard.mjs approve-$(echo acceptance)',
       'c=acc; node .claude/atdd/scripts/verify-guard.mjs approve-${c}eptance',
       'script -qc "node .claude/atdd/scripts/verify-guard.mjs $(printf approve-acceptance)" /dev/null',
@@ -192,6 +201,44 @@ describe('ways round the text match that are closed', () => {
     }
     mkdirSync(join(root, '.claude/atdd'), { recursive: true });
     assert.equal(call(root, 'dev', 'Bash', { command: 'echo {} > config.json' }, join(root, '.claude/atdd')).status, 2);
+  });
+
+  it('blocks every form of output redirect to a protected file', () => {
+    const root = repo(AGENT_SEAT);
+    for (const command of [
+      'printf x 1> .claude/atdd/approved.json',
+      'echo x 2> .claude/atdd/roles.yaml',
+      'echo x 2>> .claude/atdd/roles.yaml',
+      'echo x &> tests/waivers.json',
+      'echo x &>> tests/waivers.json',
+      'exec 3>.claude/atdd/config.json',
+      'echo {} >| .claude/atdd/approved.json',
+    ]) {
+      assert.equal(call(root, 'dev', 'Bash', { command }).status, 2, command);
+    }
+  });
+
+  it('protects a sibling worktree as its own repo', () => {
+    const root = repo(AGENT_SEAT);
+    const sibling = repo(AGENT_SEAT);
+    assert.equal(call(root, 'dev', 'Edit', { file_path: join(sibling, '.claude/atdd/roles.yaml'), old_string: 'a', new_string: 'b' }).status, 2);
+    assert.equal(call(root, 'dev', 'Edit', { file_path: join(sibling, 'src/app.ts'), old_string: 'a', new_string: 'b' }).status, 0);
+  });
+
+  it('treats a worktree under .claude/worktrees/ as its own repo, symlinks resolved', () => {
+    const root = repo(AGENT_SEAT);
+    const wt = join(root, '.claude/worktrees/w1');
+    mkdirSync(join(wt, '.claude/atdd'), { recursive: true });
+    writeFileSync(join(wt, '.claude/atdd/config.json'), '{}');
+    mkdirSync(join(wt, 'src'));
+    assert.equal(call(root, 'dev', 'Write', { file_path: join(wt, 'src/app.ts'), content: 'x' }).status, 0);
+    assert.equal(call(root, 'dev', 'Bash', { command: 'cp a .claude/worktrees/w1/src/app.ts' }).status, 0);
+    assert.equal(call(root, 'dev', 'Bash', { command: 'echo x > app.ts' }, join(wt, 'src')).status, 0);
+    assert.equal(call(root, 'dev', 'Write', { file_path: join(wt, '.claude/atdd/roles.yaml'), content: 'x' }).status, 2);
+    assert.equal(call(root, 'dev', 'Bash', { command: 'cp a .claude/worktrees/w1/.claude/atdd/roles.yaml' }).status, 2);
+    assert.equal(call(root, 'dev', 'Bash', { command: 'ln -s .. .claude/worktrees/w2' }).status, 2, 'a new folder beside the worktrees is .claude/');
+    symlinkSync('../../..', join(wt, 'up'));
+    assert.equal(call(root, 'dev', 'Bash', { command: 'cp a .claude/worktrees/w1/up/.claude/skills/x.md' }).status, 2, 'a symlink out of the worktree');
   });
 
   it('blocks a Write through a symlink into .claude/', () => {
@@ -240,6 +287,12 @@ describe('no false blocks on everyday commands', () => {
       'mkdir -p tests/acceptance/x && cat .claude/atdd/config.json',
       'ls .claude/agents && rm -rf dist',
       'npm test | tee out.txt; grep settings.json src/app.js',
+      'mkdir -p src/agents/x',
+      'cp .vscode/settings.json /tmp/s.json',
+      'grep -rn approve-acceptance README.md docs',
+      "git commit -m 'docs: explain approve-acceptance'",
+      'git commit -m "docs: explain approve-acceptance"',
+      'git log --grep approve-acceptance',
     ]) {
       assert.equal(call(root, undefined, 'Bash', { command }).status, 0, command);
     }

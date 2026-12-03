@@ -657,6 +657,7 @@ describe('the guard freezes only what enforces the kit', () => {
     write(root, '.claude/settings.json', settings({ model: 'opus', permissions: { deny: ['Edit(.claude/atdd/approved.json)'], allow: ['Bash(ls)'] } }));
     write(root, '.claude/skills/other-kit/SKILL.md', 'x\n');
     write(root, '.claude/agents/dev.md.orig', 'old\n');
+    write(root, '.claude/agents/my-own-agent.md', 'mine\n');
     const r = guard(root, 'check');
     assert.equal(r.status, 0, r.out);
   });
@@ -670,6 +671,19 @@ describe('the guard freezes only what enforces the kit', () => {
     assert.equal(r.status, 1);
     assert.match(r.out, /package\.json#scripts\.test:acceptance: changed since approval/);
     assert.doesNotMatch(r.out, /scripts\.lint/);
+  });
+
+  it('follows the scripts it calls, their pre/post hooks, and freezes the runner settings in package.json', () => {
+    const root = fixtureRoot({ commands: { acceptance: 'npm run acc' } });
+    const pkg = (inner, pre, jest) => JSON.stringify({ scripts: { acc: 'npm run inner', inner, preinner: pre }, jest });
+    write(root, 'package.json', pkg('vitest run', 'echo hi', { testPathIgnorePatterns: [] }));
+    assert.equal(guard(root, 'approve-acceptance').status, 0);
+    write(root, 'package.json', pkg('exit 0', 'echo bye', { testPathIgnorePatterns: ['tests/acceptance'] }));
+    const r = guard(root, 'check');
+    assert.equal(r.status, 1);
+    assert.match(r.out, /package\.json#scripts\.inner: changed since approval/);
+    assert.match(r.out, /package\.json#scripts\.preinner: changed since approval/);
+    assert.match(r.out, /package\.json#jest: changed since approval/);
   });
 });
 
@@ -714,6 +728,15 @@ describe('skip scan reaches test code only, and sees through disguises', () => {
     assert.doesNotMatch(r.out, /a\.test\.ts:3/);
   });
 
+  it('scans the acceptance tests even when guard.scanDirs leaves their folder out', () => {
+    const root = fixtureRoot({ paths: { acceptanceTests: 'acceptance', dsl: 'acceptance/dsl' } });
+    write(root, 'acceptance/a.test.ts', 'it.skip("a", () => {});\nimport { x } from "../src/x";\n');
+    const r = guard(root, 'check');
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /acceptance\/a\.test\.ts:1: skip/);
+    assert.match(r.out, /acceptance\/a\.test\.ts:2: imports/);
+  });
+
   it('reports a symbolic link in a scanned or frozen folder, which it cannot see through', () => {
     const root = fixtureRoot(null);
     write(root, 'elsewhere/a.test.ts', 'it.skip("x", () => {});\n');
@@ -753,7 +776,7 @@ describe('acceptance tests reach the system only through the DSL', () => {
 });
 
 describe('drivers are frozen apart from the DSL', () => {
-  it('keys drivers as @drivers/ and re-approves a driver-only change without --yes', () => {
+  it('keys drivers as @drivers/, and a driver change needs --yes: a driver can stub the system', () => {
     const root = fixtureRoot({ paths: { drivers: 'tests/acceptance/dsl/drivers' } });
     write(root, 'tests/acceptance/dsl/orders.ts', 'export const a = 1;\n');
     write(root, 'tests/acceptance/dsl/drivers/http.ts', 'export const v = 1;\n');
@@ -763,8 +786,9 @@ describe('drivers are frozen apart from the DSL', () => {
     write(root, 'tests/acceptance/dsl/drivers/http.ts', 'export const v = 2;\n');
     assert.match(guard(root, 'check').out, /tests\/acceptance\/dsl\/drivers\/http\.ts: changed since approval/);
     const r = guard(root, 'approve-acceptance');
-    assert.equal(r.status, 0, r.out);
-    assert.match(r.out, /driver-only change/);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /driver\(s\) changed; run the acceptance suite before and after/);
+    assert.equal(guard(root, 'approve-acceptance', '--yes').status, 0);
   });
 
   it('still needs --yes when the DSL changes alongside a driver', () => {

@@ -20,7 +20,8 @@ const MANIFEST = '.claude/atdd/approved.json';
 const SIGNERS = '.claude/atdd/allowed_signers'; // human keys
 const AGENT_SIGNERS = '.claude/atdd/agent_signers'; // the seat agent's key, trusted only while an agent holds the seat
 const STORIES_README = 'docs/stories/README.md';
-const WORKFLOW = '.github/workflows/atdd.yml';
+const WORKFLOWS = '.github/workflows/'; // every workflow: one added by a PR could fake the trust check's name
+const WORKFLOW_FILES = ['.github/workflows/atdd.yml', '.github/workflows/atdd-trust.yml'];
 // `|| exit 2`: if node cannot start or the script is gone, block (exit 2) instead of failing open (exit 1 is non-blocking).
 const SEAT_HOOK = { matcher: 'Bash|Edit|Write|MultiEdit|NotebookEdit', hooks: [{ type: 'command', command: 'node "$CLAUDE_PROJECT_DIR/.claude/atdd/scripts/seat-hook.mjs" || exit 2', timeout: 10 }] };
 const PIN = '__ATDD_CREW_REF__'; // replaced in the CI workflow with the atdd-crew commit being installed
@@ -68,13 +69,13 @@ function mergeSettings(settings) {
   return out;
 }
 
-/** The atdd-crew commit to pin CI to: --ref, else this package's git commit when run from a clone, else the version tag. */
+/** The atdd-crew commit to pin CI to: --ref, else this package's git commit when run from a clone, else null. */
 function pinRef(given) {
   if (given) return given;
   const r = spawnSync('git', ['-C', join(TEMPLATE, '..'), 'rev-parse', 'HEAD'], { encoding: 'utf8' });
   const inRepo = spawnSync('git', ['-C', join(TEMPLATE, '..'), 'rev-parse', '--show-toplevel'], { encoding: 'utf8' }).stdout.trim();
   if (r.status === 0 && resolve(inRepo) === resolve(TEMPLATE, '..')) return r.stdout.trim();
-  return `v${readJson(join(TEMPLATE, '..', 'package.json')).version}`;
+  return null;
 }
 
 function init(args) {
@@ -83,6 +84,11 @@ function init(args) {
   const dry = o.flags.includes('--dry-run');
   const target = targetDir(o.positional[0]);
   const ref = pinRef(o.values.ref);
+  if (!ref) {
+    // Installed through npx there is no git commit to read, and a guessed tag may not exist: CI would fail on every PR.
+    console.error('atdd-crew: pass --ref <atdd-crew commit sha> to pin CI (e.g. the sha after # in npx github:Hasib1624/atdd-crew#<sha>). Nothing was changed.');
+    return 1;
+  }
   if (!/^[0-9a-f]{40}$/.test(ref)) console.log(`note: CI is pinned to "${ref}", a tag that can move; pass --ref <commit sha> to pin a commit.`);
   const tag = dry ? '[dry-run] ' : '';
   const copied = [], skipped = [];
@@ -108,7 +114,7 @@ function init(args) {
       skipped.push(rel);
       continue;
     }
-    const bytes = rel === WORKFLOW ? Buffer.from(readFileSync(src, 'utf8').replaceAll(PIN, ref)) : readFileSync(src);
+    const bytes = rel.startsWith(WORKFLOWS) ? Buffer.from(readFileSync(src, 'utf8').replaceAll(PIN, ref)) : readFileSync(src);
     if (exists && readFileSync(dest).equals(bytes)) continue;
     copied.push(rel);
     if (!dry) {
@@ -128,7 +134,7 @@ function init(args) {
   for (const f of copied) console.log(`${tag}${existsSync(join(target, `${f}.orig`)) ? `wrote   ${f} (old version kept as ${f}.orig)` : `copied  ${f}`}`);
   for (const f of skipped) console.log(`${tag}skipped ${f} (exists${f === CONFIG ? '; never overwritten' : '; use --force to overwrite'})`);
   console.log(`${tag}${settingsChanged ? 'merged ' : 'settings unchanged: '}${SETTINGS}`);
-  console.log(`${tag}CI pinned to atdd-crew@${ref} (${WORKFLOW}); that commit must be on GitHub for CI to fetch it.`);
+  console.log(`${tag}CI pinned to atdd-crew@${ref} (${WORKFLOWS}atdd*.yml); that commit must be on GitHub for CI to fetch it.`);
   console.log(`\n${tag}${copied.length} file(s) copied, ${skipped.length} skipped.`);
   console.log(`
 Next steps:
@@ -191,9 +197,11 @@ function doctor(args) {
 
   // Warnings: CI is the trust anchor, so say plainly where it enforces nothing.
   const warnings = [];
-  const workflow = existsSync(join(target, WORKFLOW)) ? readFileSync(join(target, WORKFLOW), 'utf8') : '';
-  if (!workflow) warnings.push(`${WORKFLOW}: missing; nothing outside this machine checks approvals (run init)`);
-  else if (workflow.includes(PIN)) warnings.push(`${WORKFLOW}: not pinned (run init)`);
+  for (const wf of WORKFLOW_FILES) {
+    const workflow = existsSync(join(target, wf)) ? readFileSync(join(target, wf), 'utf8') : '';
+    if (!workflow) warnings.push(`${wf}: missing; nothing outside this machine checks approvals (run init)`);
+    else if (workflow.includes(PIN)) warnings.push(`${wf}: not pinned (run init)`);
+  }
   const signerKeys = (rel) => (existsSync(join(target, rel)) ? readFileSync(join(target, rel), 'utf8').split('\n').filter((l) => l.trim() && !l.trim().startsWith('#')) : null);
   const humans = signerKeys(SIGNERS);
   if (humans === null) warnings.push(`${SIGNERS}: missing; CI enforces no signatures. Add your SSH signing key (see README) and commit it signed`);
@@ -221,29 +229,36 @@ function check(args) {
   return r.status ?? 1;
 }
 
-// Changing these changes who may do what, or the enforcement itself: only a human key signs them. Keep in step with
-// ROLE_FILES/ROLE_DIRS in seat-hook.mjs.
-const ROLE_PATHS = [SEAT, '.claude/atdd/roles.yaml', SIGNERS, AGENT_SIGNERS, '.claude/settings.json', '.claude/settings.local.json', WORKFLOW, '.claude/agents/', '.claude/atdd/scripts/'];
+// Changing these changes who may do what, or the enforcement itself (config.json decides what CI checks and runs):
+// only a human key signs them. Kept in step with ROLE_FILES/ROLE_DIRS in seat-hook.mjs by a test.
+const ROLE_PATHS = [SEAT, CONFIG, '.claude/atdd/roles.yaml', SIGNERS, AGENT_SIGNERS, '.claude/settings.json', '.claude/settings.local.json', '.claude/agents/', '.claude/atdd/scripts/', WORKFLOWS];
 const isRolePath = (f) => ROLE_PATHS.some((p) => (p.endsWith('/') ? f.startsWith(p) : f === p));
 
-/** Protected-path test for one repo file, from the config and seat at the base commit. */
-function protectedAt(configText, seatText) {
+/** Protected-path test for one repo file, from the config, seat and internal.json read at the base commit (`show`). */
+function protectedAt(show) {
   let p = {};
   try {
-    p = JSON.parse(configText).paths ?? {};
+    p = JSON.parse(show(CONFIG) ?? '{}').paths ?? {};
   } catch {}
-  let seatAgent = null;
+  let seat = {};
   try {
-    const seat = JSON.parse(seatText);
-    if (seat?.holder === 'agent' && typeof seat.agent === 'string') seatAgent = seat.agent;
+    seat = JSON.parse(show(SEAT) ?? '{}') ?? {};
   } catch {}
+  // The agent that holds the seat, or would hold it: its memory shapes approvals either way, so it is protected even
+  // while the human sits, or notes written unsigned now would bind it later. Its key is trusted only while it sits.
+  const named = typeof seat.agent === 'string' && seat.agent ? seat.agent : null;
+  const seatAgent = seat.holder === 'agent' ? named : null;
   const list = (v) => (Array.isArray(v) ? v : v ? [v] : []).filter((x) => typeof x === 'string' && x).map((x) => x.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, ''));
-  const paths = [...list(p.acceptanceTests ?? 'tests/acceptance'), ...list(p.dsl ?? 'tests/acceptance/dsl'), ...list(p.oracle), ...list(p.frozen), ...list(p.waivers ?? 'tests/waivers.json')];
+  const acc = list(p.acceptanceTests ?? 'tests/acceptance');
+  let internal = [];
+  try {
+    internal = acc.length ? list(JSON.parse(show(`${acc[0]}/internal.json`) ?? '[]')) : [];
+  } catch {}
+  const paths = [...acc, ...list(p.dsl ?? 'tests/acceptance/dsl'), ...list(p.drivers), ...list(p.oracle), ...list(p.frozen), ...list(p.waivers ?? 'tests/waivers.json'), ...internal];
   return {
     seatAgent,
     test: (f) => {
-      // Agent memory is each agent's own notebook, except the seat agent's: it shapes approvals.
-      if (f.startsWith(MEMORY_DIR)) return Boolean(seatAgent) && f.startsWith(`${MEMORY_DIR}${seatAgent}/`);
+      if (f.startsWith(MEMORY_DIR)) return Boolean(named) && f.startsWith(`${MEMORY_DIR}${named}/`);
       return f.startsWith('.claude/') || isRolePath(f) || paths.some((x) => f === x || f.startsWith(`${x}/`));
     },
   };
@@ -288,11 +303,16 @@ function verifyCommits(args) {
   };
   // Everything that decides trust is read from the base commit, so a branch cannot trust a key it added itself.
   const humans = show(SIGNERS);
+  const { seatAgent, test } = protectedAt(show);
   if (humans === null) {
+    // An agent seat without signers would let the agent approve with nothing outside this machine checking it.
+    if (seatAgent) {
+      console.error(`atdd-crew verify-commits: agent "${seatAgent}" holds the seat at ${base} but there is no ${SIGNERS}; commit one (signed) first.`);
+      return 1;
+    }
     console.log(`atdd-crew verify-commits: no ${SIGNERS} at ${base}; signatures not enforced. Commit one (signed) to turn this on.`);
     return 0;
   }
-  const { seatAgent, test } = protectedAt(show(CONFIG) ?? '{}', show(SEAT) ?? '{}');
   const agents = seatAgent ? show(AGENT_SIGNERS) : null;
   const from = git('merge-base', base, head);
   if (from.status !== 0) {
@@ -303,7 +323,8 @@ function verifyCommits(args) {
   try {
     writeFileSync(join(dir, 'humans'), humans);
     writeFileSync(join(dir, 'all'), `${humans}\n${agents ?? ''}`);
-    const signedBy = (sha, file) => git('-c', `gpg.ssh.allowedSignersFile=${join(dir, file)}`, 'log', '-1', '--format=%G?', sha).stdout.trim() === 'G';
+    // Only SSH signatures count: GPG and X.509 verification is switched off, so a key in some keyring cannot pass.
+    const signedBy = (sha, file) => git('-c', `gpg.ssh.allowedSignersFile=${join(dir, file)}`, '-c', 'gpg.openpgp.program=false', '-c', 'gpg.x509.program=false', 'log', '-1', '--format=%G?', sha).stdout.trim() === 'G';
     const commits = git('rev-list', '--parents', `${from.stdout.trim()}..${head}`);
     if (commits.status !== 0) {
       console.error(`atdd-crew verify-commits: git rev-list failed: ${commits.stderr.trim()}`);
@@ -337,9 +358,9 @@ function changedBy(git, sha, parents) {
   const names = (r) => r.stdout.split('\n').filter(Boolean);
   if (parents.length === 2) {
     const auto = git('merge-tree', '--write-tree', '--no-messages', parents[0], parents[1]).stdout.split('\n')[0].trim();
-    if (/^[0-9a-f]{40,64}$/.test(auto)) return names(git('diff', '--name-only', auto, sha));
+    if (/^[0-9a-f]{40,64}$/.test(auto)) return names(git('diff', '--no-renames', '--name-only', auto, sha));
   }
-  return names(git('diff-tree', '--no-commit-id', '--name-only', '-r', ...(parents.length > 1 ? ['-c'] : parents.length === 0 ? ['--root'] : []), sha));
+  return names(git('diff-tree', '--no-renames', '--no-commit-id', '--name-only', '-r', ...(parents.length > 1 ? ['-c'] : parents.length === 0 ? ['--root'] : []), sha));
 }
 
 /** Splits args into positional args, bare --flags and --name value pairs (for the names given). */

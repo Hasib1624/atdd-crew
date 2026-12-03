@@ -1,0 +1,38 @@
+# atdd-crew trust check: the check an agent on your machine cannot rewrite.
+# Runs only on pull_request_target, so GitHub uses the base branch's copy of this file and a pull request cannot edit
+# the check it is judged by. It checks out the PR's code but runs none of it: only the pinned atdd-crew package, started
+# from outside the checkout. It fails when the approved manifest is missing or stale (check --strict), and when a commit
+# changes a protected path without a trusted signature (verify-commits).
+# It lives in its own file with one trigger, so no other event reports a skipped (= passing) job under its name.
+# Make `atdd-trust` a required check on your main branch (a branch ruleset: pull request required, plus this check).
+# Every file in .github/workflows/ is a role path: a PR that adds a workflow with a job of the same name needs a human
+# signature, so it fails this check.
+# The pin is the atdd-crew commit you installed from; rerun `atdd-crew init --force --ref <sha>` to move it.
+name: atdd-trust
+on:
+  pull_request_target:
+
+permissions:
+  contents: read
+
+env:
+  ATDD_CREW: github:Hasib1624/atdd-crew#__ATDD_CREW_REF__
+
+jobs:
+  atdd-trust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 20
+      - name: Guard (pinned, strict)
+        working-directory: ${{ runner.temp }}
+        run: npx --yes "$ATDD_CREW" check "$GITHUB_WORKSPACE"
+      - name: Protected changes are signed
+        working-directory: ${{ runner.temp }}
+        run: npx --yes "$ATDD_CREW" verify-commits "$GITHUB_WORKSPACE" --github

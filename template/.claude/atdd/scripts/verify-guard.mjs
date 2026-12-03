@@ -8,8 +8,9 @@
 //                             .claude/atdd/approved.json (a fixed path, so editing config.json cannot move it). Keys: "<path relative to acceptanceTests>" for tests,
 //                             "@dsl/<path>", "@oracle/<repo path>", "@frozen/<repo path>". Changing an approved file needs --yes,
 //                             a new one does not. The guard's own inputs (config.json, the waivers file, its scripts,
-//                             roles.yaml, the agents, the kit's skills, the seat hook in settings.json and the npm
-//                             scripts behind the test commands) are frozen too,
+//                             roles.yaml, the kit's agents and skills, the seat hook in settings.json and the npm
+//                             scripts behind the test commands, followed through, with the runner settings in
+//                             package.json) are frozen too,
 //                             under the manifest's "guard" object, so retargeting a path or adding a waiver fails the check;
 //                         (c) every path in <acceptanceTests>/pending.json exists, is approved and was in the pending snapshot
 //                             stored in the manifest (the list may shrink, never grow without an operator approval)
@@ -147,7 +148,9 @@ function checkTests(root, cfg, problems) {
   const waivers = loadWaivers(root, cfg, problems);
   const testRoots = [cfg.acc, cfg.dsl, ...cfg.oracle, ...cfg.frozen];
   const isTestCode = (rel) => cfg.testFile.test(rel) || TEST_DIR.test(rel) || testRoots.some((t) => rel === t || rel.startsWith(`${t}/`));
-  const files = cfg.scanDirs.flatMap((d) => filesAt(root, d)).filter((f) => cfg.codeFile.test(f) && isTestCode(toRel(root, f)));
+  // The test paths are scanned even when guard.scanDirs leaves them out, so moving the tests cannot hide a skip.
+  const dirs = [...new Set([...cfg.scanDirs, ...testRoots, cfg.drivers].filter(Boolean))];
+  const files = [...new Set(dirs.flatMap((d) => filesAt(root, d)))].filter((f) => cfg.codeFile.test(f) && isTestCode(toRel(root, f)));
   const inDir = (rel, d) => Boolean(d) && (rel === d || rel.startsWith(`${d}/`));
   const isAcceptanceTest = (rel) => inDir(rel, cfg.acc) && cfg.testFile.test(rel) && !inDir(rel, cfg.dsl) && !inDir(rel, cfg.drivers);
   // A test may import the DSL, the oracle and its siblings in the tests folder, but not the drivers behind the DSL.
@@ -224,9 +227,10 @@ function acceptanceHashes(root, cfg) {
 }
 
 // What decides how the guard and the crew behave, frozen with the tests: changing any of it needs a re-approval.
-// Only the kit's own pieces, so installing another skill or adding a permission does not need one. The seat file is
+// Only the kit's own pieces (its six agents among them), so adding your own agent, skill or permission does not need one. The seat file is
 // left out on purpose: the human moves the seat by hand, and CI's verify-commits covers who changed it.
 const GUARDED = ['.claude/atdd/scripts', '.claude/atdd/roles.yaml', '.claude/skills/acceptance-tdd', '.claude/skills/acceptance-tdd-batch'];
+const KIT_AGENTS = ['product', 'qa', 'dev-planner', 'dev', 'framework-expert', 'operator'].map((a) => `.claude/agents/${a}.md`);
 const SETTINGS = '.claude/settings.json';
 const hashText = (text) => createHash('sha256').update(text).digest('hex');
 
@@ -238,21 +242,34 @@ function settingsPart(root) {
   return JSON.stringify({ hooks, deny });
 }
 
-/** The npm scripts the test commands run (`npm test`, `npm run x`, `yarn x`, `pnpm x`): an `exit 0` there passes everything. */
+// Test runner settings that can live inside package.json (e.g. jest's testPathIgnorePatterns).
+const RUNNER_KEYS = ['jest', 'vitest', 'mocha', 'ava', 'c8', 'nyc'];
+
+/** The npm scripts the test commands run (`npm test`, `npm run x`, `yarn x`, `pnpm x`), the scripts those call, their
+ * pre/post hooks, and the runner settings in package.json: an `exit 0` anywhere in that chain passes everything. */
 function runnerScripts(root, commands) {
-  let scripts;
+  let pkg;
   try {
-    scripts = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).scripts ?? {};
+    pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
   } catch {
     return {};
   }
+  const scripts = pkg.scripts && typeof pkg.scripts === 'object' ? pkg.scripts : {};
   const out = {};
-  for (const cmd of commands) {
+  const seen = new Set();
+  const follow = (cmd) => {
     for (const m of String(cmd ?? '').matchAll(/\b(?:npm|yarn|pnpm|bun)\s+(?:(?:run|run-script)\s+)?([\w:.-]+)/g)) {
       const name = m[1] === 'run' || m[1] === 'run-script' ? null : m[1];
-      if (name && typeof scripts[name] === 'string') out[`${GUARD_KEY}package.json#scripts.${name}`] = hashText(scripts[name]);
+      for (const n of name ? [`pre${name}`, name, `post${name}`] : []) {
+        if (seen.has(n) || typeof scripts[n] !== 'string') continue;
+        seen.add(n);
+        out[`${GUARD_KEY}package.json#scripts.${n}`] = hashText(scripts[n]);
+        follow(scripts[n]);
+      }
     }
-  }
+  };
+  commands.forEach(follow);
+  for (const k of RUNNER_KEYS) if (Object.hasOwn(pkg, k)) out[`${GUARD_KEY}package.json#${k}`] = hashText(JSON.stringify(pkg[k]));
   return out;
 }
 
@@ -260,8 +277,7 @@ function runnerScripts(root, commands) {
  * the enforcing part of settings.json, and the npm scripts behind commands.test and commands.acceptance. */
 function guardHashes(root, cfg) {
   const hashes = {};
-  for (const rel of [CONFIG, cfg.waivers, ...GUARDED]) for (const file of filesAt(root, rel)) hashes[GUARD_KEY + toRel(root, file)] = sha256(file);
-  for (const file of filesAt(root, '.claude/agents')) if (/\.md$/.test(file)) hashes[GUARD_KEY + toRel(root, file)] = sha256(file);
+  for (const rel of [CONFIG, cfg.waivers, ...GUARDED, ...KIT_AGENTS]) for (const file of filesAt(root, rel)) hashes[GUARD_KEY + toRel(root, file)] = sha256(file);
   if (existsSync(join(root, SETTINGS))) {
     try {
       hashes[`${GUARD_KEY}${SETTINGS}#seat-hook`] = hashText(settingsPart(root));
@@ -404,11 +420,10 @@ function approveAcceptance(root, cfg, yes) {
   const f = diff(approved ?? {}, hashes);
   const g = diff(unreadable ? {} : readGuardSnapshot(root, cfg), guard);
   const [added, changed, removed] = ['added', 'changed', 'removed'].map((k) => [...f[k], ...g[k]]);
-  // Drivers sit behind the DSL and decide no expected value: a driver-only change re-approves without --yes, as long as
-  // the acceptance suite's results do not change (the approver runs it; CI runs it again).
+  // A driver decides no expected value, but it can stub the system and turn a red test green, so it needs --yes too.
   const driversOnly = [...changed, ...removed].length > 0 && [...changed, ...removed].every((k) => k.startsWith(DRIVERS_KEY));
   const result = { count: Object.keys(hashes).length, added, changed, removed, unreadable, driversOnly, written: false };
-  if ((changed.length > 0 || removed.length > 0 || unreadable) && !yes && !driversOnly) return result;
+  if ((changed.length > 0 || removed.length > 0 || unreadable) && !yes) return result;
   mkdirSync(join(root, dirname(cfg.manifest)), { recursive: true });
   writeFileSync(join(root, cfg.manifest), `${JSON.stringify({ files: hashes, guard, pending: readPendingList(root, cfg) }, null, 2)}\n`);
   return { ...result, written: true };
@@ -467,11 +482,11 @@ function run(argv) {
     }
     if (!r.written) {
       if (r.unreadable) console.error(`guard: ${cfg.manifest} is unreadable; rerun with --yes to replace it`);
+      else if (r.driversOnly) console.error('guard: driver(s) changed; run the acceptance suite before and after (it must pass and fail exactly as before), then rerun with --yes');
       else console.error('guard: previously approved file(s) changed or removed; check that is intended, then rerun with --yes');
       return 1;
     }
     // A claim, not proof: anything can fake a terminal (`script`). Who really approved is settled by verify-commits in CI.
-    if (r.driversOnly && !yes) console.log('guard: driver-only change; approved without --yes. The acceptance suite must pass and fail exactly as before.');
     const by = terminal ? 'terminal' : seat.agent;
     mkdirSync(join(root, dirname(APPROVAL_LOG)), { recursive: true });
     appendFileSync(

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, describe, it } from 'node:test';
@@ -18,6 +18,7 @@ const cli = (...args) => {
   const r = spawnSync(process.execPath, [BIN, ...args], { encoding: 'utf8' });
   return { status: r.status, out: r.stdout + r.stderr };
 };
+const WORKFLOWS = ['.github/workflows/atdd.yml', '.github/workflows/atdd-trust.yml'];
 const read = (d, rel) => readFileSync(join(d, rel), 'utf8');
 const settings = (d) => JSON.parse(read(d, '.claude/settings.json'));
 const put = (d, rel, text) => {
@@ -69,17 +70,41 @@ describe('init', () => {
     const d = target();
     cli('init', d);
     const head = spawnSync('git', ['-C', dirname(dirname(BIN)), 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
-    assert.match(read(d, '.github/workflows/atdd.yml'), new RegExp(`atdd-crew#${head}\\n`));
     const e = target();
     cli('init', e, '--ref', 'a'.repeat(40));
-    assert.match(read(e, '.github/workflows/atdd.yml'), new RegExp(`atdd-crew#${'a'.repeat(40)}\\n`));
-    assert.doesNotMatch(read(e, '.github/workflows/atdd.yml'), /__ATDD_CREW_REF__/);
+    for (const wf of WORKFLOWS) {
+      assert.match(read(d, wf), new RegExp(`atdd-crew#${head}\\n`), wf);
+      assert.match(read(e, wf), new RegExp(`atdd-crew#${'a'.repeat(40)}\\n`), wf);
+      assert.doesNotMatch(read(e, wf), /__ATDD_CREW_REF__/);
+    }
+  });
+
+  it('refuses to guess a pin when it is not run from a clone (npx) and gets no --ref', () => {
+    const pkg = target();
+    for (const p of ['bin', 'template', 'package.json']) cpSync(join(dirname(dirname(BIN)), p), join(pkg, p), { recursive: true });
+    const d = target();
+    const run = (...a) => spawnSync(process.execPath, [join(pkg, 'bin/atdd-crew.mjs'), 'init', d, ...a], { encoding: 'utf8' });
+    const r = run();
+    assert.equal(r.status, 1, r.stdout);
+    assert.match(r.stderr, /pass --ref/);
+    assert.equal(existsSync(join(d, '.claude')), false);
+    assert.equal(run('--ref', 'b'.repeat(40)).status, 0);
   });
 
   it('pins the GitHub actions to commits, not tags', () => {
     const d = target();
     cli('init', d);
-    for (const m of read(d, '.github/workflows/atdd.yml').matchAll(/uses:\s*(\S+)/g)) assert.match(m[1], /@[0-9a-f]{40}$/, m[1]);
+    for (const wf of WORKFLOWS) for (const m of read(d, wf).matchAll(/uses:\s*(\S+)/g)) assert.match(m[1], /@[0-9a-f]{40}$/, m[1]);
+  });
+
+  it('runs the trust check only on pull_request_target, in a file of its own, so nothing reports it skipped', () => {
+    const d = target();
+    cli('init', d);
+    const on = (wf) => read(d, wf).match(/^on:\n((?:  .*\n)+)/m)[1].match(/^  (\w+):/gm).map((t) => t.trim().slice(0, -1));
+    assert.deepEqual(on('.github/workflows/atdd-trust.yml'), ['pull_request_target']);
+    assert.doesNotMatch(read(d, '.github/workflows/atdd.yml'), /pull_request_target|atdd-trust:/);
+    assert.match(read(d, '.github/workflows/atdd-trust.yml'), /^  atdd-trust:$/m);
+    for (const key of ['test', 'typecheck', 'lint', 'acceptance']) assert.match(read(d, '.github/workflows/atdd.yml'), new RegExp(`\\b${key}\\b`));
   });
 
   it('replaces an older seat hook that failed open', () => {
@@ -297,6 +322,30 @@ describe('verify-commits', () => {
     assert.equal(cli('verify-commits', r, '--base', base).status, 1);
   });
 
+  it('needs a human key for config.json, every workflow and the drivers named in config', () => {
+    const { r } = signedRepo();
+    put(r, '.claude/atdd/config.json', JSON.stringify({ paths: { drivers: 'drivers' } }));
+    sh(r, 'git', 'add', '.');
+    sh(r, 'git', 'commit', '-q', '-S', '-m', 'drivers');
+    const base = withAgentKey(r, { holder: 'agent', agent: 'operator' });
+    for (const rel of ['.claude/atdd/config.json', '.github/workflows/fake-trust.yml']) {
+      commit(r, rel, true);
+      const out = cli('verify-commits', r, '--base', base);
+      assert.equal(out.status, 1, rel);
+      assert.match(out.out, /a human key \(it changes roles\)/);
+      sh(r, 'git', 'reset', '-q', '--hard', base);
+    }
+    commit(r, 'drivers/http.ts', false);
+    assert.equal(cli('verify-commits', r, '--base', base).status, 1, 'unsigned driver');
+  });
+
+  it("requires a signature on the seat agent's memory even while the human sits", () => {
+    const { r } = signedRepo();
+    const base = withAgentKey(r, { holder: 'human', agent: 'operator' });
+    commit(r, '.claude/agent-memory/operator/approval-taste.md', false);
+    assert.equal(cli('verify-commits', r, '--base', base).status, 1);
+  });
+
   it("requires a signature on the seat agent's memory, which shapes approvals", () => {
     const { r } = signedRepo();
     const base = withAgentKey(r, { holder: 'agent', agent: 'operator' });
@@ -325,6 +374,23 @@ describe('verify-commits', () => {
     assert.equal(cli('verify-commits', r, '--base', base).status, 1, 'any base works: the range starts at the merge base');
   });
 
+  it('sees a protected file moved away inside a merge, not only its new name', () => {
+    const { r } = signedRepo();
+    commit(r, 'tests/acceptance/a.test.ts', true);
+    sh(r, 'git', 'checkout', '-q', '-b', 'story');
+    commit(r, 'src/b.ts', false);
+    sh(r, 'git', 'checkout', '-q', 'main');
+    commit(r, 'src/c.ts', true);
+    const main = sh(r, 'git', 'rev-parse', 'HEAD');
+    sh(r, 'git', 'checkout', '-q', 'story');
+    sh(r, 'git', 'merge', '-q', '--no-commit', 'main');
+    sh(r, 'git', 'mv', 'tests/acceptance/a.test.ts', 'src/moved.ts');
+    sh(r, 'git', 'commit', '-q', '--no-edit');
+    const out = cli('verify-commits', r, '--base', main);
+    assert.equal(out.status, 1, out.out);
+    assert.match(out.out, /tests\/acceptance\/a\.test\.ts/);
+  });
+
   it('reads the range from a GitHub pull_request event with --github, and skips other events', () => {
     const { r, base } = signedRepo();
     commit(r, 'tests/acceptance/a.test.ts', false);
@@ -350,5 +416,11 @@ describe('verify-commits', () => {
     const out = cli('verify-commits', d, '--base', 'HEAD');
     assert.equal(out.status, 0);
     assert.match(out.out, /not enforced/);
+    put(d, '.claude/atdd/operator-seat.json', '{"holder":"agent","agent":"operator"}');
+    sh(d, 'git', 'add', '.');
+    sh(d, 'git', 'commit', '-q', '-m', 'agent seat');
+    const seated = cli('verify-commits', d, '--base', 'HEAD');
+    assert.equal(seated.status, 1, 'an agent seat with no signers fails');
+    assert.match(seated.out, /holds the seat .* no \.claude\/atdd\/allowed_signers/);
   });
 });
