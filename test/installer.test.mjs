@@ -52,6 +52,26 @@ describe('init', () => {
     assert.equal(read(d, '.claude/settings.json'), before);
   });
 
+  it('--force keeps the old version as .orig and never touches the story board', () => {
+    const d = target();
+    cli('init', d);
+    put(d, '.claude/agents/dev.md', 'my dev\n');
+    put(d, 'docs/stories/README.md', 'my board\n');
+    const r = cli('init', d, '--force');
+    assert.equal(r.status, 0, r.out);
+    assert.equal(read(d, '.claude/agents/dev.md.orig'), 'my dev\n');
+    assert.notEqual(read(d, '.claude/agents/dev.md'), 'my dev\n');
+    assert.equal(read(d, 'docs/stories/README.md'), 'my board\n');
+    assert.equal(existsSync(join(d, '.claude/agents/qa.md.orig')), false, 'unchanged files get no backup');
+  });
+
+  it('installs a CI workflow pinned to this release', () => {
+    const d = target();
+    cli('init', d);
+    const version = JSON.parse(readFileSync(join(dirname(BIN), '..', 'package.json'), 'utf8')).version;
+    assert.match(read(d, '.github/workflows/atdd.yml'), new RegExp(`atdd-crew#v${version.replace(/\./g, '\\.')}\\b`));
+  });
+
   it('skips an existing user file, and --force overwrites it but never config.json', () => {
     const d = target();
     cli('init', d);
@@ -142,5 +162,84 @@ describe('doctor', () => {
     assert.equal(r.status, 1);
     assert.match(r.out, /commands\.test: not set/);
     assert.match(r.out, /needs an "agent" name/);
+  });
+});
+
+describe('check', () => {
+  it("runs the package's own guard, so editing the repo's copy does not weaken it", () => {
+    const d = target();
+    cli('init', d);
+    put(d, '.claude/atdd/scripts/verify-guard.mjs', 'process.exit(0);\n');
+    put(d, 'tests/acceptance/a.test.ts', 'it.only("x", () => {});\n');
+    const r = cli('check', d);
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /skip\/only\/todo\/fixme/);
+  });
+});
+
+describe('verify-commits', () => {
+  const sh = (cwd, cmd, ...args) => {
+    const r = spawnSync(cmd, args, { cwd, encoding: 'utf8' });
+    assert.equal(r.status, 0, `${cmd} ${args.join(' ')}: ${r.stderr}`);
+    return r.stdout.trim();
+  };
+  // A repo with an ssh signing key; the base commit trusts that key.
+  const signedRepo = () => {
+    const d = target();
+    sh(d, 'ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', join(d, 'key'));
+    sh(d, 'git', 'init', '-q', '-b', 'main', 'repo');
+    const r = join(d, 'repo');
+    for (const [k, v] of [['user.email', 'human@example.test'], ['user.name', 'Human'], ['gpg.format', 'ssh'], ['user.signingkey', join(d, 'key')], ['commit.gpgsign', 'false']]) sh(r, 'git', 'config', k, v);
+    put(r, '.claude/atdd/allowed_signers', `human@example.test ${read(d, 'key.pub')}`);
+    put(r, '.claude/atdd/config.json', '{}');
+    sh(r, 'git', 'add', '.');
+    sh(r, 'git', 'commit', '-q', '-S', '-m', 'base');
+    return { r, base: sh(r, 'git', 'rev-parse', 'HEAD') };
+  };
+  const commit = (r, rel, signed) => {
+    put(r, rel, `${Math.random()}\n`);
+    sh(r, 'git', 'add', '.');
+    sh(r, 'git', 'commit', '-q', ...(signed ? ['-S'] : []), '-m', `change ${rel}`);
+  };
+
+  it('fails an unsigned commit to a protected path and names it', () => {
+    const { r, base } = signedRepo();
+    commit(r, 'tests/acceptance/a.test.ts', false);
+    const out = cli('verify-commits', r, '--base', base);
+    assert.equal(out.status, 1, out.out);
+    assert.match(out.out, /change tests\/acceptance\/a\.test\.ts/);
+  });
+
+  it('passes signed protected commits, unsigned ordinary ones and unsigned agent memory', () => {
+    const { r, base } = signedRepo();
+    commit(r, '.claude/atdd/approved.json', true);
+    commit(r, 'src/app.ts', false);
+    commit(r, '.claude/agent-memory/operator/decisions.md', false);
+    const out = cli('verify-commits', r, '--base', base);
+    assert.equal(out.status, 0, out.out);
+  });
+
+  it('trusts only keys from the base commit, not one a branch adds', () => {
+    const { r, base } = signedRepo();
+    const d = dirname(r);
+    sh(d, 'ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', join(d, 'agent'));
+    put(r, '.claude/atdd/allowed_signers', `${read(r, '.claude/atdd/allowed_signers')}agent@example.test ${read(d, 'agent.pub')}`);
+    sh(r, 'git', 'config', 'user.signingkey', join(d, 'agent'));
+    sh(r, 'git', 'add', '.');
+    sh(r, 'git', 'commit', '-q', '-S', '-m', 'trust me');
+    assert.equal(cli('verify-commits', r, '--base', base).status, 1);
+  });
+
+  it('warns and passes when the base has no allowed_signers', () => {
+    const d = target();
+    sh(d, 'git', 'init', '-q', '-b', 'main', '.');
+    sh(d, 'git', 'config', 'user.email', 'h@example.test');
+    sh(d, 'git', 'config', 'user.name', 'H');
+    put(d, 'x', '1');
+    sh(d, 'git', 'add', '.');
+    sh(d, 'git', 'commit', '-q', '-m', 'base');
+    const out = cli('verify-commits', d, '--base', 'HEAD');
+    assert.equal(out.status, 0);
+    assert.match(out.out, /not enforced/);
   });
 });

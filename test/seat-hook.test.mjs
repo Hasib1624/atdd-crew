@@ -2,7 +2,7 @@
 // files to the operator seat. Each case feeds the hook the JSON Claude Code sends and checks the exit code (2 = blocked).
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, describe, it } from 'node:test';
@@ -24,10 +24,11 @@ function repo(seat) {
   return r;
 }
 
-/** Runs the hook as `agent` (undefined = the main session) for one tool call; returns the exit status. */
-function call(root, agent, tool_name, tool_input) {
-  const input = { session_id: 's', cwd: root, hook_event_name: 'PreToolUse', tool_name, tool_input, ...(agent ? { agent_id: 'a1', agent_type: agent } : {}) };
-  const r = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(input), encoding: 'utf8' });
+/** Runs the hook as `agent` (undefined = the main session) for one tool call; returns the exit status. Claude Code
+ * sets CLAUDE_PROJECT_DIR to the repo; `cwd` is where the calling shell or agent stands (the repo unless given). */
+function call(root, agent, tool_name, tool_input, cwd = root) {
+  const input = { session_id: 's', cwd, hook_event_name: 'PreToolUse', tool_name, tool_input, ...(agent ? { agent_id: 'a1', agent_type: agent } : {}) };
+  const r = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(input), encoding: 'utf8', env: { ...process.env, CLAUDE_PROJECT_DIR: root } });
   return { status: r.status, err: r.stderr };
 }
 
@@ -116,5 +117,105 @@ describe('fails safe', () => {
   it('blocks on unreadable input', () => {
     const r = spawnSync(process.execPath, [HOOK], { input: '{ nope', encoding: 'utf8' });
     assert.equal(r.status, 2);
+  });
+
+  it('blocks when the input has an unexpected shape instead of crashing open', () => {
+    const root = repo(AGENT_SEAT);
+    assert.equal(call(root, 'dev', 'Write', null).status, 0, 'no tool_input: nothing to write, allowed');
+    const r = spawnSync(process.execPath, [HOOK], { input: 'null', encoding: 'utf8', env: { ...process.env, CLAUDE_PROJECT_DIR: root } });
+    assert.equal(r.status, 2);
+  });
+});
+
+describe('ways round the text match that are closed', () => {
+  it('blocks approval built from pieces, wrapped in script, or through the configured npm script', () => {
+    const root = repo({ holder: 'human' });
+    for (const command of [
+      'node .claude/atdd/scripts/verify-guard.mjs approve-$(echo acceptance)',
+      'c=acc; node .claude/atdd/scripts/verify-guard.mjs approve-${c}eptance',
+      'script -qc "node .claude/atdd/scripts/verify-guard.mjs $(printf approve-acceptance)" /dev/null',
+      'node .claude/atdd/scripts/verify-guard.mjs "$CMD" --yes',
+    ]) {
+      assert.equal(call(root, 'operator', 'Bash', { command }).status, 2, command);
+    }
+    const npm = repo({ holder: 'human' });
+    mkdirSync(join(npm, '.claude/atdd'), { recursive: true });
+    writeFileSync(join(npm, '.claude/atdd/config.json'), JSON.stringify({ commands: { approve: 'npm run freeze' } }));
+    assert.equal(call(npm, 'dev', 'Bash', { command: 'npm run freeze -- --yes' }).status, 2);
+    assert.equal(call(npm, 'dev', 'Bash', { command: 'npm run freezer' }).status, 0);
+  });
+
+  it('blocks odd path spellings, a cd first, and a shell already inside .claude/', () => {
+    const root = repo(AGENT_SEAT);
+    for (const command of [
+      'echo x > .claude//atdd/approved.json',
+      'echo x > .claude/./atdd/approved.json',
+      'echo [] > tests//waivers.json',
+      'cd .claude/atdd && echo {} > config.json',
+      'ln -s .claude/atdd x',
+      'rm -rf .claude',
+    ]) {
+      assert.equal(call(root, 'dev', 'Bash', { command }).status, 2, command);
+    }
+    mkdirSync(join(root, '.claude/atdd'), { recursive: true });
+    assert.equal(call(root, 'dev', 'Bash', { command: 'echo {} > config.json' }, join(root, '.claude/atdd')).status, 2);
+  });
+
+  it('blocks a Write through a symlink into .claude/', () => {
+    const root = repo(AGENT_SEAT);
+    symlinkSync(join(root, '.claude/atdd'), join(root, 'x'));
+    assert.equal(call(root, 'dev', 'Write', { file_path: 'x/operator-seat.json', content: '{}' }).status, 2);
+  });
+
+  it('takes the repo from CLAUDE_PROJECT_DIR, so a cwd outside it does not help', () => {
+    const root = repo(AGENT_SEAT);
+    const elsewhere = mkdtempSync(join(tmpdir(), 'atdd-elsewhere-'));
+    roots.push(elsewhere);
+    assert.equal(call(root, 'dev', 'Write', { file_path: join(root, '.claude/atdd/approved.json'), content: '{}' }, elsewhere).status, 2);
+  });
+
+  it('protects the agent and skill definitions, so the seat agent cannot be rewritten', () => {
+    const root = repo(AGENT_SEAT);
+    for (const rel of ['.claude/agents/operator.md', '.claude/skills/acceptance-tdd/SKILL.md']) {
+      assert.equal(call(root, 'dev', 'Edit', { file_path: rel, old_string: 'a', new_string: 'b' }).status, 2, rel);
+    }
+  });
+
+  it('blocks a file outside .claude/ that would call the guard, but not docs that mention it', () => {
+    const root = repo(AGENT_SEAT);
+    assert.equal(call(root, 'dev', 'Edit', { file_path: 'package.json', old_string: '{', new_string: '{"scripts":{"f":"node .claude/atdd/scripts/verify-guard.mjs approve-acceptance"},' }).status, 2);
+    assert.equal(call(root, 'dev', 'MultiEdit', { file_path: 'run.sh', edits: [{ old_string: 'a', new_string: 'npm run approve:acceptance' }] }).status, 2);
+    assert.equal(call(root, 'qa', 'Write', { file_path: 'docs/notes.md', content: 'the operator runs approve-acceptance' }).status, 0);
+  });
+
+  it('blocks a memory path that climbs into another agent\'s memory', () => {
+    const root = repo();
+    assert.equal(call(root, 'dev', 'Bash', { command: 'tee -a .claude/agent-memory/dev/../operator/decisions.md' }).status, 2);
+    assert.equal(call(root, 'dev', 'Bash', { command: 'echo rule >> .claude/agent-memory/dev/notes.md' }).status, 0);
+  });
+});
+
+describe('no false blocks on everyday commands', () => {
+  it('lets reads redirect elsewhere and the seat agent silence its approve output', () => {
+    const root = repo(AGENT_SEAT);
+    assert.equal(call(root, undefined, 'Bash', { command: 'cat .claude/atdd/config.json > /tmp/atdd-config-copy' }).status, 0);
+    assert.equal(call(root, 'operator', 'Bash', { command: `${APPROVE} > /dev/null 2>&1` }).status, 0);
+    assert.equal(call(root, 'dev', 'Bash', { command: 'node .claude/atdd/scripts/verify-guard.mjs | tail -5' }).status, 0);
+    assert.equal(call(root, 'dev', 'Bash', { command: 'cd src && npm test 2>&1 | tee ../out.txt' }).status, 0);
+  });
+});
+
+// Known limits: behaviour as it is today, asserted so a fix shows up as a deliberate change (flip the expectation).
+// The hook keeps a cooperative agent honest; CI running a pinned guard and verify-commits is what catches the rest.
+describe('known limits (caught by CI, not by the hook)', () => {
+  it('lets through a script the agent wrote that rewrites the manifest', () => {
+    const root = repo(AGENT_SEAT);
+    assert.equal(call(root, 'dev', 'Write', { file_path: 'scripts/rehash.mjs', content: 'import fs from "node:fs"; /* rewrites hashes */' }).status, 0);
+    assert.equal(call(root, 'dev', 'Bash', { command: 'node scripts/rehash.mjs' }).status, 0);
+  });
+
+  it('lets through a write whose target is only known at run time', () => {
+    const root = repo(AGENT_SEAT);
+    assert.equal(call(root, 'dev', 'Bash', { command: 'f=$(ls -d .cl*)/atdd/approved.json; echo {} > "$f"' }).status, 0);
   });
 });

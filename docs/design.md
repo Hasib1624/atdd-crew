@@ -128,8 +128,14 @@ approval.
 `"holder": "agent"`, the `operator` agent takes every gate and question, as `roles.yaml`
 describes and runs the `approve` command itself. `seat-hook.mjs` (a PreToolUse hook) checks the calling agent's
 type against the seat file on every call, so only the seat agent approves and it loses that the moment the human
-takes the seat back. The human approves from their own terminal. Nobody edits `.claude/atdd/**`, the settings files
-or the waivers file through Claude Code; the guard also hashes config.json and the waivers file at approval.
+takes the seat back. The human approves from their own terminal. Nobody edits `.claude/**` (bar their own agent
+memory), the waivers file or the CI workflow through Claude Code. The project dir comes from `CLAUDE_PROJECT_DIR`, paths
+are resolved through symlinks, and the hook fails closed on any error. The guard also hashes config.json, the waivers
+file, its scripts, `roles.yaml`, the agents, skills and `settings.json` at approval.
+
+The hook is a seatbelt, not a sandbox: Bash is read as text. The trust anchor is CI (`.github/workflows/atdd.yml`):
+the guard from a pinned release, and `verify-commits`, which requires every change to a protected path to be signed
+by a key in `.claude/atdd/allowed_signers` as of the base commit.
 The operator agent's memory starts as skeleton files: headings, the format for an entry,
 and generic default rules (approval checklist, always-escalate list), no source-project
 decisions.
@@ -140,11 +146,13 @@ decisions.
 npx github:Hasib1624/atdd-crew init [target-dir] [--force] [--dry-run]
 node bin/atdd-crew.mjs init [target-dir] [--force] [--dry-run]
 node bin/atdd-crew.mjs doctor [target-dir]
+node bin/atdd-crew.mjs check [target-dir]
+node bin/atdd-crew.mjs verify-commits [target-dir] --base <ref>
 ```
 
 - `init`: target defaults to cwd; must exist. Copies `template/` into it. Existing files
-  are left alone and listed as skipped, unless `--force`. `config.json`,
-  `operator-seat.json` and `.claude/agent-memory/**` are never overwritten, even with `--force`. Merges into `<target>/.claude/settings.json`
+  are left alone and listed as skipped, unless `--force`, which keeps the old file as `<file>.orig`. `config.json`,
+  `operator-seat.json`, `docs/stories/README.md` and `.claude/agent-memory/**` are never overwritten, even with `--force`. Merges into `<target>/.claude/settings.json`
   (creates it if missing, preserves everything else, no duplicates on re-run):
   `permissions.deny` gets `Edit(.claude/atdd/approved.json)` and
   `Write(.claude/atdd/approved.json)`; `hooks.PreToolUse` gets the seat hook; `hooks.PreCompact` gets the keep/drop
@@ -152,9 +160,12 @@ node bin/atdd-crew.mjs doctor [target-dir]
   write a first story, run `/acceptance-tdd-batch <id>`).
 - `doctor`: checks config parses, configured paths exist, commands are set, seat file
   valid; prints one line per problem, exit 1 on any.
+- `check`: runs the package's own `verify-guard.mjs check` on the target (CI uses this, so a repo cannot weaken it).
+- `verify-commits`: commits in `<ref>..HEAD` touching protected paths must have a good signature (`%G?` = `G`)
+  against the base commit's `allowed_signers`; warns and passes when the base has none.
 - Node built-ins only. Works on Linux, macOS, Windows paths.
 
 ## Not shipped (say so in README)
 
 Claude Code plugin packaging (skills/agents must live in the repo because the guard,
-config and memory are per-repo), CI templates, non-JS guard scanners.
+config and memory are per-repo), CI templates other than GitHub Actions, non-JS guard scanners.

@@ -596,3 +596,44 @@ describe('config-driven behaviour', () => {
     assert.equal(guard(root, 'check').status, 2);
   });
 });
+
+describe('what else the guard freezes', () => {
+  it('fails when an agent definition, a skill, a guard script, roles.yaml or settings.json changes after approval', () => {
+    for (const rel of ['.claude/agents/operator.md', '.claude/skills/acceptance-tdd/SKILL.md', '.claude/atdd/scripts/seat-hook.mjs', '.claude/atdd/roles.yaml', '.claude/settings.json']) {
+      const root = fixtureRoot(null);
+      write(root, rel, 'v1\n');
+      assert.equal(guard(root, 'approve-acceptance').status, 0);
+      assert.equal(guard(root, 'check').status, 0);
+      write(root, rel, 'v2\n');
+      const r = guard(root, 'check');
+      assert.equal(r.status, 1, rel);
+      assert.match(r.out, new RegExp(`${rel.replace(/\./g, '\\.')}: changed since approval`));
+    }
+  });
+
+  it('hashes text with CRLF and LF line endings the same, so Windows and Linux agree', () => {
+    const root = fixtureRoot(null);
+    write(root, 'tests/acceptance/a.test.ts', CLEAN_TEST);
+    assert.equal(guard(root, 'approve-acceptance').status, 0);
+    write(root, 'tests/acceptance/a.test.ts', CLEAN_TEST.replace(/\n/g, '\r\n'));
+    assert.equal(guard(root, 'check').status, 0);
+  });
+
+  it('freezes a file named .approved.json in the tests folder like any other (the old manifest name)', () => {
+    const root = fixtureRoot(null);
+    write(root, 'tests/acceptance/.approved.json', '{}');
+    assert.equal(guard(root, 'approve-acceptance').status, 0);
+    write(root, 'tests/acceptance/.approved.json', '{"files":{}}');
+    assert.match(guard(root, 'check').out, /\.approved\.json: changed since approval/);
+  });
+
+  it('approves from a terminal while the human holds the seat, and logs the claim "terminal"', { skip: process.platform !== 'linux' && 'needs util-linux script(1)' }, () => {
+    const root = fixtureRoot(null);
+    write(root, SEAT, '{"holder":"human"}');
+    const r = spawnSync('script', ['-qec', `"${process.execPath}" "${SCRIPT}" approve-acceptance "${root}"`, '/dev/null'], { encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const log = JSON.parse(readFileSync(join(root, '.claude/atdd/approvals.log'), 'utf8').trim());
+    assert.equal(log.by, 'terminal');
+    assert.equal(log.seat, 'human');
+  });
+});

@@ -2,8 +2,12 @@
 // atdd-crew installer.
 //   node bin/atdd-crew.mjs init [target-dir] [--force] [--dry-run]
 //   node bin/atdd-crew.mjs doctor [target-dir]
+//   node bin/atdd-crew.mjs check [target-dir]                      the guard from this package, not the repo's copy (for CI)
+//   node bin/atdd-crew.mjs verify-commits [target-dir] --base <ref>  protected changes since <ref> carry a trusted signature
 // Node built-ins only.
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, copyFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, copyFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -13,6 +17,9 @@ const SEAT = '.claude/atdd/operator-seat.json';
 const SETTINGS = '.claude/settings.json';
 const MEMORY_DIR = '.claude/agent-memory/';
 const MANIFEST = '.claude/atdd/approved.json';
+const SIGNERS = '.claude/atdd/allowed_signers';
+const STORIES_README = 'docs/stories/README.md';
+const WORKFLOW = '.github/workflows/atdd.yml';
 const SEAT_HOOK = { matcher: 'Bash|Edit|Write|MultiEdit|NotebookEdit', hooks: [{ type: 'command', command: 'node "$CLAUDE_PROJECT_DIR/.claude/atdd/scripts/seat-hook.mjs"', timeout: 10 }] };
 const PRECOMPACT_COMMAND =
   'echo "When compacting, keep: current story and criterion status; branch and uncommitted changes; the user\'s decisions and approvals (quoted, with who gave them); open gates and failing tests with their error output; the next step. Drop: file contents, tool logs and exploration that led nowhere. Cite repo files by path."';
@@ -76,15 +83,18 @@ function init(args) {
   for (const src of walk(TEMPLATE)) {
     const rel = posix(relative(TEMPLATE, src));
     const dest = join(target, rel);
-    // Never replaced, even with --force: the user's settings, the seat holder and what the operator agent learned.
-    const isConfig = rel === CONFIG || rel === SEAT || rel.startsWith(MEMORY_DIR);
-    if (existsSync(dest) && (isConfig || !force)) {
+    // Never replaced, even with --force: the user's settings, the seat holder, the story board and what the operator agent learned.
+    const isConfig = rel === CONFIG || rel === SEAT || rel === STORIES_README || rel.startsWith(MEMORY_DIR);
+    const exists = existsSync(dest);
+    if (exists && (isConfig || !force)) {
       skipped.push(rel);
       continue;
     }
+    if (exists && readFileSync(dest).equals(readFileSync(src))) continue;
     copied.push(rel);
     if (!dry) {
       mkdirSync(dirname(dest), { recursive: true });
+      if (exists) copyFileSync(dest, `${dest}.orig`); // --force keeps the user's version beside the new one
       copyFileSync(src, dest);
     }
   }
@@ -96,7 +106,7 @@ function init(args) {
     writeFileSync(settingsFile, `${JSON.stringify(merged, null, 2)}\n`);
   }
 
-  for (const f of copied) console.log(`${tag}${force && existsSync(join(target, f)) ? 'wrote' : 'copied'}  ${f}`);
+  for (const f of copied) console.log(`${tag}${existsSync(join(target, `${f}.orig`)) ? `wrote   ${f} (old version kept as ${f}.orig)` : `copied  ${f}`}`);
   for (const f of skipped) console.log(`${tag}skipped ${f} (exists${f === CONFIG ? '; never overwritten' : '; use --force to overwrite'})`);
   console.log(`${tag}${settingsChanged ? 'merged ' : 'settings unchanged: '}${SETTINGS}`);
   console.log(`\n${tag}${copied.length} file(s) copied, ${skipped.length} skipped.`);
@@ -161,14 +171,67 @@ function doctor(args) {
   return problems.length ? 1 : 0;
 }
 
+/** Runs this package's own verify-guard on the target, so a repo cannot weaken the check by editing its copy. */
+function check(args) {
+  const target = targetDir(args[0]);
+  const r = spawnSync(process.execPath, [join(TEMPLATE, '.claude/atdd/scripts/verify-guard.mjs'), 'check', target], { stdio: 'inherit' });
+  return r.status ?? 1;
+}
+
+/** Paths whose changes need a trusted signature: .claude/** (bar agent memory), the CI workflow, the tests, DSL, oracle, frozen files, waivers. */
+function protectedPaths(target) {
+  let p = {};
+  try {
+    p = readJson(join(target, CONFIG)).paths ?? {};
+  } catch {}
+  const list = (v) => (Array.isArray(v) ? v : v ? [v] : []).filter((x) => typeof x === 'string' && x);
+  return ['.claude', WORKFLOW, ...list(p.acceptanceTests ?? 'tests/acceptance'), ...list(p.dsl ?? 'tests/acceptance/dsl'), ...list(p.oracle), ...list(p.frozen), ...list(p.waivers ?? 'tests/waivers.json')];
+}
+
+/** Every commit in <base>..HEAD that touches a protected path must be signed by a key in the base commit's allowed_signers. */
+function verifyCommits(args) {
+  const at = args.indexOf('--base');
+  const base = at >= 0 ? args[at + 1] : undefined;
+  if (!base) {
+    console.error('usage: atdd-crew verify-commits [target-dir] --base <ref>');
+    return 2;
+  }
+  const target = targetDir(args.filter((a, i) => i !== at && i !== at + 1)[0]);
+  const git = (...a) => spawnSync('git', ['-C', target, ...a], { encoding: 'utf8' });
+  // Read from the base commit, so a branch cannot trust a key it added itself.
+  const signers = git('show', `${base}:${SIGNERS}`);
+  if (signers.status !== 0) {
+    console.log(`atdd-crew verify-commits: no ${SIGNERS} at ${base}; signatures not enforced. Commit one (signed) to turn this on.`);
+    return 0;
+  }
+  const dir = mkdtempSync(join(tmpdir(), 'atdd-signers-'));
+  try {
+    writeFileSync(join(dir, 'allowed_signers'), signers.stdout);
+    const log = git('-c', `gpg.ssh.allowedSignersFile=${join(dir, 'allowed_signers')}`, 'log', '--format=%H %G? %s', `${base}..HEAD`, '--', ...protectedPaths(target), ':(exclude).claude/agent-memory');
+    if (log.status !== 0) {
+      console.error(`atdd-crew verify-commits: git log failed: ${log.stderr.trim()}`);
+      return 1;
+    }
+    const bad = log.stdout.split('\n').filter(Boolean).filter((line) => line.split(' ')[1] !== 'G');
+    for (const line of bad) console.error(`atdd-crew verify-commits: ${line.slice(0, 12)} changes a protected path without a trusted signature: ${line.slice(43)}`);
+    if (bad.length === 0) console.log('atdd-crew verify-commits: ok');
+    return bad.length ? 1 : 0;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 const [cmd, ...rest] = process.argv.slice(2);
-const badFlag = rest.find((a) => a.startsWith('-') && !['--force', '--dry-run'].includes(a));
+const FLAGS = { init: ['--force', '--dry-run'], 'verify-commits': ['--base'] };
+const badFlag = rest.find((a) => a.startsWith('-') && !(FLAGS[cmd] ?? []).includes(a));
 if (badFlag) {
   console.error(`atdd-crew: unknown option ${badFlag}`);
   process.exitCode = 2;
 } else if (cmd === 'init') process.exitCode = init(rest);
 else if (cmd === 'doctor') process.exitCode = doctor(rest);
+else if (cmd === 'check') process.exitCode = check(rest);
+else if (cmd === 'verify-commits') process.exitCode = verifyCommits(rest);
 else {
-  console.error('usage: atdd-crew <init|doctor> [target-dir] [--force] [--dry-run]');
+  console.error('usage: atdd-crew <init|doctor|check|verify-commits> [target-dir] [--force] [--dry-run] [--base <ref>]');
   process.exitCode = 2;
 }

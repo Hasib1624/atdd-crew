@@ -1,0 +1,34 @@
+# atdd-crew CI: the check an agent on your machine cannot rewrite. It runs the guard from a pinned atdd-crew release
+# (not the repo's own copy of verify-guard.mjs) and, once .claude/atdd/allowed_signers exists, fails any commit that
+# changes .claude/**, the acceptance tests, the DSL, oracle, frozen files or the waivers file without a signature from
+# a key listed there (read from the base commit, so a branch cannot add its own key). Upgrade the pin with atdd-crew.
+name: atdd
+on:
+  push:
+  pull_request:
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    env:
+      ATDD_CREW: github:Hasib1624/atdd-crew#v0.1.0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Guard (pinned)
+        run: npx --yes "$ATDD_CREW" check .
+      - name: Protected changes are signed
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then base="origin/${{ github.base_ref }}"; else base="${{ github.event.before }}"; fi
+          if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ]; then echo "no base commit; skipped"; exit 0; fi
+          npx --yes "$ATDD_CREW" verify-commits . --base "$base"
+      - name: Install
+        run: if [ -f package-lock.json ]; then npm ci; elif [ -f package.json ]; then npm install; fi
+      - name: Acceptance tests
+        run: |
+          cmd=$(node -p "require('./.claude/atdd/config.json').commands?.acceptance || ''")
+          if [ -n "$cmd" ]; then sh -c "$cmd"; else echo "commands.acceptance not set; skipped"; fi

@@ -4,7 +4,7 @@
 #
 # Most of this is policy: the orchestrator enforces it by brief and by checking diffs. Enforced by tooling:
 #   - .claude/atdd/scripts/seat-hook.mjs (a PreToolUse hook): only the agent holding the operator seat runs the
-#     `approve` command; nobody through Claude Code edits .claude/atdd/**, .claude/settings*.json or the waivers file;
+#     `approve` command; nobody through Claude Code edits .claude/** (bar its own agent memory), the waivers file or .github/workflows/atdd.yml;
 #     an agent writes only its own memory.
 #   - .claude/atdd/scripts/verify-guard.mjs: `approve-acceptance` needs a terminal (the human) unless an agent holds
 #     the seat; `check` fails when a frozen file, config.json or the waivers file changed since approval.
@@ -78,7 +78,7 @@ roles:
 
 # Applies to every role.
 never:
-  - edit .claude/atdd/** or .claude/settings*.json (the human's files; blocked by the seat hook)
+  - edit .claude/** (bar its own memory), the waivers file or .github/workflows/atdd.yml (the human's files; blocked by the seat hook)
   - push, unless the operator asks for it in that moment
   - weaken a frozen test
   - edit a test to match the implementation

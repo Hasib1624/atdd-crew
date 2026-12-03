@@ -6,7 +6,8 @@
 //                         (b) the acceptance tests, the DSL, the oracle and frozen files match the approved manifest
 //                             .claude/atdd/approved.json (a fixed path, so editing config.json cannot move it). Keys: "<path relative to acceptanceTests>" for tests,
 //                             "@dsl/<path>", "@oracle/<repo path>", "@frozen/<repo path>". Changing an approved file needs --yes,
-//                             a new one does not. The guard's own inputs (config.json, the waivers file) are frozen too,
+//                             a new one does not. The guard's own inputs (config.json, the waivers file, its scripts,
+//                             roles.yaml, the agents, skills and settings.json) are frozen too,
 //                             under the manifest's "guard" object, so retargeting a path or adding a waiver fails the check;
 //                         (c) every path in <acceptanceTests>/pending.json exists, is approved and was in the pending snapshot
 //                             stored in the manifest (the list may shrink, never grow without an operator approval)
@@ -50,7 +51,12 @@ const DEFAULTS = {
 const toRel = (root, file) => relative(root, file).split(sep).join('/');
 const norm = (p) => String(p).replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
 const snippet = (line) => line.trim().slice(0, 120);
-const sha256 = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
+// Text files hash with LF line endings, so a Windows checkout (CRLF) and a Linux CI run agree; binary files hash as is.
+const sha256 = (file) => {
+  const bytes = readFileSync(file);
+  const data = bytes.includes(0) ? bytes : Buffer.from(bytes.toString('latin1').replace(/\r\n/g, '\n'), 'latin1');
+  return createHash('sha256').update(data).digest('hex');
+};
 
 /** Config with defaults filled in. Throws on unreadable JSON. */
 function loadConfig(root) {
@@ -160,7 +166,7 @@ function acceptanceHashes(root, cfg) {
   const under = (dir, file) => file === dir || file.startsWith(dir + sep);
   for (const file of filesAt(root, cfg.acc)) {
     const rel = toRel(join(root, cfg.acc), file);
-    if (rel === '.approved.json' || rel === 'pending.json') continue; // pending.json changes as criteria go green
+    if (rel === 'pending.json') continue; // pending.json changes as criteria go green
     if (under(dslDir, file)) continue; // keyed as @dsl/ below when the DSL sits inside the tests dir
     hashes[rel] = sha256(file);
   }
@@ -171,11 +177,15 @@ function acceptanceHashes(root, cfg) {
   return Object.fromEntries(Object.entries(hashes).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
 }
 
-/** Current sha256 of the guard's own inputs: config.json and, when present, the waivers file. */
+// What decides how the guard and the crew behave, frozen with the tests: changing any of it needs a re-approval.
+// The seat file is left out on purpose: the human moves the seat by hand, and CI's verify-commits covers who changed it.
+const GUARDED = ['.claude/atdd/scripts', '.claude/atdd/roles.yaml', '.claude/agents', '.claude/skills', '.claude/settings.json'];
+
+/** Current sha256 of the guard's own inputs: config.json, the waivers file, and the GUARDED paths that exist. */
 function guardHashes(root, cfg) {
   const hashes = {};
-  for (const rel of [CONFIG, cfg.waivers]) if (existsSync(join(root, rel))) hashes[GUARD_KEY + rel] = sha256(join(root, rel));
-  return hashes;
+  for (const rel of [CONFIG, cfg.waivers, ...GUARDED]) for (const file of filesAt(root, rel)) hashes[GUARD_KEY + toRel(root, file)] = sha256(file);
+  return Object.fromEntries(Object.entries(hashes).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
 }
 
 /** Added, changed and removed keys between an approved and a current hash map. */
@@ -359,6 +369,7 @@ function run(argv) {
       else console.error('guard: previously approved file(s) changed or removed; check that is intended, then rerun with --yes');
       return 1;
     }
+    // A claim, not proof: anything can fake a terminal (`script`). Who really approved is settled by verify-commits in CI.
     const by = terminal ? 'terminal' : seat.agent;
     mkdirSync(join(root, dirname(APPROVAL_LOG)), { recursive: true });
     appendFileSync(
