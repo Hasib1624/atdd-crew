@@ -3,11 +3,13 @@
 # and point here; they do not restate permissions or list individual agents.
 #
 # Most of this is policy: the orchestrator enforces it by brief and by checking diffs. Enforced by tooling:
-#   - .claude/atdd/scripts/seat-hook.mjs (a PreToolUse hook): only the agent holding the operator seat runs the
-#     `approve` command. The seat agent may change what the human operator may (waivers, skills, any memory),
-#     except roles and how they are enforced: nobody through Claude Code edits the seat file, config.json, this file,
-#     .claude/agents/**, the signer lists, the guard's scripts, .claude/settings*.json or .github/workflows/**.
-#     Every other agent edits none of .claude/** or the waivers file, bar its own memory.
+#   - .claude/atdd/scripts/seat-hook.mjs (a hook before every edit and shell command, and after every shell
+#     command): only the agent holding the operator seat runs the `approve` command. The seat agent may change what
+#     the human operator may (waivers, skills, any memory), except roles and how they are enforced: no agent edits
+#     the seat file, config.json, this file, .claude/agents/**, the signer lists, the guard's scripts,
+#     .claude/settings*.json, .github/workflows/** or git's local hooks and config. A shell command that changes one
+#     of these anyway is reported after it runs. Every other agent edits none of .claude/** or the waivers file, bar
+#     its own memory. The hook reads shell commands as text, so a determined agent can get past it; CI is the gate.
 #   - CI (.github/workflows/atdd-trust.yml): the guard from a pinned atdd-crew commit, and verify-commits: role
 #     changes need a human signature (.claude/atdd/allowed_signers); other protected changes need a human or, while an
 #     agent holds the seat, that agent's signature (.claude/atdd/agent_signers).
@@ -187,7 +189,9 @@ assignments:
         - change who is trusted or how roles are enforced: allowed_signers, agent_signers, the guard's scripts
           (atdd/scripts/**), .claude/settings.json, .claude/settings.local.json, config.json (it decides what CI protects and runs), .github/workflows/** (a
           workflow could fake the trust check)
-        # all blocked by the seat hook; CI's verify-commits requires a human signature for them
+        - change git's local hooks or config (.git/config, .git/hooks/, .git/info/, `git config` writes): they run
+          code in the human's terminal, and git never commits them, so CI cannot see them
+        # all blocked by the seat hook; CI's verify-commits requires a human signature for all but git's local files
       record: 'under `## Implementation notes` as "approved by <agent> (operator)"'
       escalate_to: human   # anything in human_only, or no basis in memory/docs
       memory: the agent keeps its own memory of operator decisions and updates it on each human correction

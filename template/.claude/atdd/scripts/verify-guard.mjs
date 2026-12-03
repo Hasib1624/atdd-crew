@@ -45,14 +45,21 @@ const TEST_DIR = /(?:^|\/)(?:tests?|__tests__|specs?|e2e)\//;
 const SKIP_PATTERNS = [
   [/\.(?:skip|only|todo|fixme)\b/, 'skip/only/todo/fixme'],
   [/\bx(?:it|test|describe)\s*\(/, 'xit/xtest/xdescribe'],
+  [/\[\s*['"`](?:skip|only|todo|fixme)['"`]\s*\]/, "it['skip'] style skip/only/todo/fixme"],
 ];
-const N = '(\\d[\\d_]*)';
+// A number as a test may write it: 60_000, 6e5, 1.5e4, Infinity, Number.MAX_SAFE_INTEGER.
+const N = '(\\d[\\d_]*(?:\\.\\d+)?(?:[eE]\\+?\\d+)?|Infinity|Number\\.(?:MAX_SAFE_INTEGER|MAX_VALUE|POSITIVE_INFINITY))';
+const toNumber = (n) => (n.startsWith('Number.') ? Infinity : Number(n.replace(/_/g, '')));
+// [pattern, whether 0 means "no timeout at all"] (it does for a test's timeout, not for setTimeout(fn, 0)).
 const TIMEOUT_PATTERNS = [
-  new RegExp(`\\b(?:testTimeout|hookTimeout|timeout)\\s*:\\s*${N}`), // testTimeout: N, { timeout: N }
-  new RegExp(`\\bsetTimeout\\(.*,\\s*${N}\\s*\\)`), // setTimeout(fn, N)
-  new RegExp(`^\\s*\\}\\s*,\\s*${N}\\s*\\)\\s*;?\\s*$`), // multi-line it(name, fn, N)
-  new RegExp(`\\b(?:it|test)(?:\\.\\w+)*\\(.*,\\s*${N}\\s*\\)\\s*;?\\s*$`), // one-line it(name, fn, N)
+  [new RegExp(`\\b(?:testTimeout|hookTimeout|timeout)\\s*:\\s*${N}`), true], // testTimeout: N, { timeout: N }
+  [new RegExp(`(?:\\b|\\.)(?:timeout|setTimeout)\\(\\s*${N}\\s*\\)`), true], // this.timeout(N), jest.setTimeout(N)
+  [new RegExp(`\\bsetTimeout\\(.*,\\s*${N}\\s*\\)`), false], // setTimeout(fn, N)
+  [new RegExp(`^\\s*\\}\\s*,\\s*${N}\\s*\\)\\s*;?\\s*$`), true], // multi-line it(name, fn, N)
+  [new RegExp(`\\b(?:it|test)(?:\\.\\w+)*\\(.*,\\s*${N}\\s*\\)\\s*;?\\s*$`), true], // one-line it(name, fn, N)
 ];
+// Test runner config files at the repo root: one can drop the acceptance tests from the run, so CI wants them frozen.
+const RUNNER_CONFIG = /^(?:vitest|jest|playwright|cypress|vite|mocha|ava)\.config\.[cm]?[jt]s$|^\.mocharc(?:\.[cm]?[jt]s|\.json|\.ya?ml)?$/;
 
 const DEFAULTS = {
   paths: { acceptanceTests: 'tests/acceptance', dsl: 'tests/acceptance/dsl', drivers: '', oracle: [], frozen: [], waivers: 'tests/waivers.json' },
@@ -179,10 +186,11 @@ function checkTests(root, cfg, problems) {
             }
           }
         }
-        for (const re of TIMEOUT_PATTERNS) {
+        for (const [re, zeroIsNone] of TIMEOUT_PATTERNS) {
           const m = line.match(re);
-          if (m && Number(m[1].replace(/_/g, '')) > cfg.timeout) {
-            problems.push(`${where}: timeout ${m[1]} ms is above the project default ${cfg.timeout} ms (raise timeouts in the runner config, not in tests)`);
+          const ms = m ? toNumber(m[1]) : NaN;
+          if (m && (ms > cfg.timeout || (zeroIsNone && ms === 0))) {
+            problems.push(`${where}: timeout ${m[1]} ms ${ms === 0 ? 'turns the timeout off' : `is above the project default ${cfg.timeout} ms`} (raise timeouts in the runner config, not in tests)`);
             break;
           }
         }
@@ -237,7 +245,7 @@ const hashText = (text) => createHash('sha256').update(text).digest('hex');
 /** The parts of settings.json that enforce the kit: the seat hook and the manifest deny rules. */
 function settingsPart(root) {
   const s = JSON.parse(readFileSync(join(root, SETTINGS), 'utf8'));
-  const hooks = (s.hooks?.PreToolUse ?? []).filter((g) => JSON.stringify(g).includes('seat-hook'));
+  const hooks = ['PreToolUse', 'PostToolUse', 'PostToolUseFailure'].map((e) => (s.hooks?.[e] ?? []).filter((g) => JSON.stringify(g).includes('seat-hook')));
   const deny = (s.permissions?.deny ?? []).filter((d) => String(d).includes('approved.json'));
   return JSON.stringify({ hooks, deny });
 }
@@ -529,6 +537,12 @@ function run(argv) {
   if (strict && !existsSync(join(root, CONFIG))) problems.push(`${CONFIG}: missing; CI needs the kit installed`);
   const scanned = checkTests(root, cfg, problems);
   const accepted = checkAcceptance(root, cfg, problems, strict);
+  // CI: a runner config nobody froze can exclude the acceptance tests, and the suite then passes by running none.
+  if (strict) {
+    for (const f of readdirSync(root)) {
+      if (RUNNER_CONFIG.test(f) && !cfg.frozen.includes(f)) problems.push(`${f}: test runner config not in paths.frozen; it can drop the acceptance tests from the run (add it to paths.frozen and approve)`);
+    }
+  }
   report();
   if (problems.length > 0) {
     for (const p of problems) console.error(`guard: ${p}`);

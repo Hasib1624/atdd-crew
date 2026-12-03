@@ -214,9 +214,28 @@ describe('scan of tests/ for skipped, focused and raised tests', () => {
     }
   });
 
+  it('reads timeouts written as exponents, Infinity or 0 (no timeout), and bracket-style skips', () => {
+    for (const [text, why] of [
+      ['it("x", () => {}, { timeout: 1e9 });', /above the project default/],
+      ['it("w", fn, 6e5);', /above the project default/],
+      ['this.timeout(0);', /turns the timeout off/],
+      ['testTimeout: 0,', /turns the timeout off/],
+      ['jest.setTimeout(Infinity);', /above the project default/],
+      ['vi.setConfig({ testTimeout: Number.MAX_SAFE_INTEGER });', /above the project default/],
+      ["it['skip']('x', () => {});", /skip\/only\/todo\/fixme/],
+      ['describe[`only`]("x", () => {});', /skip\/only\/todo\/fixme/],
+    ]) {
+      const root = fixtureRoot();
+      write(root, 'tests/repo/a.test.ts', `${text}\n`);
+      const r = guard(root, 'check');
+      assert.equal(r.status, 1, `${text}\n${r.out}`);
+      assert.match(r.out, why, text);
+    }
+  });
+
   it('accepts timeouts equal to the default and small waits', () => {
     const root = fixtureRoot();
-    write(root, 'tests/repo/a.test.ts', 'it("ok", () => {}, 60_000);\nawait new Promise((r) => setTimeout(r, 100));\n');
+    write(root, 'tests/repo/a.test.ts', 'it("ok", () => {}, 60_000);\nawait new Promise((r) => setTimeout(r, 100));\nsetTimeout(flush, 0);\n');
     const r = guard(root, 'check');
     assert.equal(r.status, 0, r.out);
   });
@@ -645,8 +664,14 @@ describe('the guard freezes only what enforces the kit', () => {
     const root = fixtureRoot(null);
     write(root, '.claude/settings.json', settings());
     assert.equal(guard(root, 'approve-acceptance').status, 0);
-    write(root, '.claude/settings.json', settings({ hooks: {} }));
-    assert.match(guard(root, 'check').out, /settings\.json#seat-hook: changed since approval/);
+    for (const changed of [
+      settings({ hooks: {} }),
+      settings({ permissions: { deny: [], allow: [] } }),
+      settings({ hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ command: 'node seat-hook.mjs' }] }], PostToolUse: [{ matcher: 'Bash', hooks: [{ command: 'node seat-hook.mjs' }] }] } }),
+    ]) {
+      write(root, '.claude/settings.json', changed);
+      assert.match(guard(root, 'check').out, /settings\.json#seat-hook: changed since approval/, changed);
+    }
   });
 
   it('ignores other settings, other skills and backup files, so ordinary setup needs no re-approval', () => {
@@ -719,6 +744,20 @@ describe('check --strict (CI)', () => {
   it('fails when config.json is missing', () => {
     const root = fixtureRoot(null);
     assert.match(guard(root, 'check', '--strict').out, /config\.json: missing/);
+  });
+
+  it('fails on a test runner config that is not frozen: it could drop the acceptance tests from the run', () => {
+    const root = fixtureRoot(null);
+    write(root, '.claude/atdd/config.json', '{}');
+    assert.equal(guard(root, 'approve-acceptance').status, 0);
+    write(root, 'vitest.config.js', "export default { test: { exclude: ['tests/acceptance/**'] } };\n");
+    const r = guard(root, 'check', '--strict');
+    assert.equal(r.status, 1);
+    assert.match(r.out, /vitest\.config\.js: test runner config not in paths\.frozen/);
+    assert.equal(guard(root, 'check').status, 0, 'a local check only warns through doctor');
+    write(root, '.claude/atdd/config.json', JSON.stringify({ paths: { frozen: ['vitest.config.js'] } }));
+    assert.equal(guard(root, 'approve-acceptance', '--yes').status, 0);
+    assert.equal(guard(root, 'check', '--strict').status, 0, 'frozen and approved');
   });
 
   it('passes an approved repo', () => {

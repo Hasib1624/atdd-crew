@@ -105,7 +105,7 @@ Fix what `doctor` reports. In Claude Code, run `/acceptance-tdd-batch <story-id>
    For Jest, put the same list in `testPathIgnorePatterns`.
 
    Then set `"acceptancePending": "RUN_PENDING=1 npm run test:acceptance --"` so the skills can run a pending test on purpose. On Windows, use `cross-env`.
-3. **Freeze the runner config.** Add `vitest.config.ts` (or your runner's config) to `paths.frozen`, so no agent can change what the suite runs. This edits `config.json`, which is frozen, so the next approval needs `--yes`.
+3. **Freeze the runner config.** Add `vitest.config.ts` (or your runner's config) to `paths.frozen`, so no agent can change what the suite runs. CI's strict check fails while a runner config at the repo root is not frozen. This edits `config.json`, which is frozen, so the next approval needs `--yes`.
 4. **Check.** Run `node .claude/atdd/scripts/verify-guard.mjs check` and `doctor`. `doctor` lists every configured folder that does not exist yet.
 5. **Conventions.** If you have no conventions doc, ask `framework-expert` to draft one.
 6. **First story.** Ask `product` to write a story in `paths.stories`, then run `/acceptance-tdd-batch <story-id>`.
@@ -159,11 +159,16 @@ Three layers, each catching what the one before can miss:
 
 | Layer | Runs | Stops | Can be got around by |
 |---|---|---|---|
-| **Seat hook** (`seat-hook.mjs`) | Before every Bash, Edit, Write, MultiEdit and NotebookEdit call in Claude Code | Wrong agent approving; edits to role files; non-operators editing `.claude/**` or waivers | A script the agent wrote itself; a path built at run time |
-| **Guard** (`verify-guard.mjs`) | Locally, and in CI | Edited, added or removed frozen files; `.skip`/`.only`; raised timeouts; tests importing app code | Nothing it hashes; it doesn't check who approved |
+| **Seat hook** (`seat-hook.mjs`) | Before every Bash, Edit, Write, MultiEdit and NotebookEdit call in Claude Code, and after every Bash call | Wrong agent approving; edits to role files or git's local hooks and config; non-operators editing `.claude/**` or waivers | For files other than role files: a script the agent wrote itself, or a path built at run time. An agent trying on purpose to get past it |
+| **Guard** (`verify-guard.mjs`) | Locally, and in CI | Edited, added or removed frozen files; `.skip`/`.only` (also `it['skip']`); raised or disabled timeouts; tests importing app code; in CI, a runner config that is not frozen | Nothing it hashes; it doesn't check who approved |
 | **Trust check** (`atdd-trust.yml`) | On every pull request, from your main branch | Unsigned changes to protected paths; role changes without a human key; a stale manifest | An unlocked human signing key on the same machine (use a security key) |
 
-**Seat hook.** It knows which agent is calling, because Claude Code passes the agent type to hooks. It checks each segment of a shell command separately and resolves symlinks. It checks a path against every repo root above it, so a stray `config.json` planted in a subfolder changes nothing. The exception is a worktree under `.claude/worktrees/<name>/`, which is treated as its own repo. If the hook hits an error, it blocks the call. It keeps a cooperative agent honest; it is not a sandbox.
+**Seat hook.** It knows which agent is calling, because Claude Code passes the agent type to hooks.
+- **Edit and Write:** it resolves the real path, symlinks included, and checks it against every repo root above it, so a stray `config.json` planted in a subfolder changes nothing. The exception is a worktree under `.claude/worktrees/<name>/`, which is treated as its own repo.
+- **Bash, before the call:** it reads the command as the shell would, with quotes and backslashes dropped and braces expanded, one segment at a time. It resolves `..`, symlinks and a literal `cd` before judging a path. A segment that names a protected path is allowed only when it starts with a command that just reads (`cat`, `grep`, `ls`, `git log`, running a script file, and the like) and uses none of its writing flags (`sed -i`, `sort -o`, `--output`). It also blocks `git config` writes.
+- **Bash, after the call:** it compares the role files and git's local hooks and config with a snapshot taken before. A change made by any route, such as a branch switch or a script, is reported to the agent, which is told to stop and tell you. It reports the change but does not undo it.
+
+If the hook hits an error, it blocks the call. It keeps a cooperative agent honest; it is not a sandbox, and CI is the gate.
 
 **Guard.** The `approve` command records a sha256 for each frozen file in `.claude/atdd/approved.json`. The guard freezes:
 - acceptance tests, the DSL, the drivers, the oracle and `paths.frozen`;
@@ -177,7 +182,7 @@ A new file needs approval. A changed or removed one needs approval with `--yes`.
 
 1. `atdd-crew check`: the pinned guard, in strict mode. A missing or stale manifest fails.
 2. `atdd-crew verify-commits --github`: every commit that changes a protected path needs a good SSH signature, from a key trusted at the PR's base commit. A branch cannot trust a key it added itself.
-   - **Protected paths:** `.claude/**`, every workflow, acceptance tests, DSL, drivers, `internal.json` files, oracle, frozen files, waivers, and the operator agent's memory.
+   - **Protected paths:** `.claude/**` except agent memory, `.github/**` (workflows, CODEOWNERS, local actions), acceptance tests, DSL, drivers, `internal.json` files, oracle, frozen files, waivers, and the operator agent's memory. Other agents' memory is not protected.
    - **Role paths** need a human key, from `allowed_signers`.
    - **Other protected paths** may also carry the seat agent's key, from `agent_signers`, while an agent holds the seat at the base.
    - **Merge commits** count only for what they change beyond git's own automatic merge. A moved file is checked under both its old and new name.

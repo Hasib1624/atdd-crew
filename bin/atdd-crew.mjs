@@ -24,6 +24,9 @@ const WORKFLOWS = '.github/workflows/'; // every workflow: one added by a PR cou
 const WORKFLOW_FILES = ['.github/workflows/atdd.yml', '.github/workflows/atdd-trust.yml'];
 // `|| exit 2`: if node cannot start or the script is gone, block (exit 2) instead of failing open (exit 1 is non-blocking).
 const SEAT_HOOK = { matcher: 'Bash|Edit|Write|MultiEdit|NotebookEdit', hooks: [{ type: 'command', command: 'node "$CLAUDE_PROJECT_DIR/.claude/atdd/scripts/seat-hook.mjs" || exit 2', timeout: 10 }] };
+// The same script after each Bash call (done or failed): reports a human-only file the command changed by any route.
+const AFTER_BASH = { matcher: 'Bash', hooks: SEAT_HOOK.hooks };
+const AFTER_EVENTS = ['PostToolUse', 'PostToolUseFailure'];
 const PIN = '__ATDD_CREW_REF__'; // replaced in the CI workflow with the atdd-crew commit being installed
 const PRECOMPACT_COMMAND =
   'echo "When compacting, keep: current story and criterion status; branch and uncommitted changes; the user\'s decisions and approvals (quoted, with who gave them); open gates and failing tests with their error output; the next step. Drop: file contents, tool logs and exploration that led nowhere. Cite repo files by path."';
@@ -63,6 +66,13 @@ function mergeSettings(settings) {
   );
   const hooked = tool.some((g) => g?.hooks?.some((h) => h?.command === SEAT_HOOK.hooks[0].command));
   out.hooks.PreToolUse = hooked ? tool : [...tool, SEAT_HOOK];
+  for (const event of AFTER_EVENTS) {
+    const after = (Array.isArray(out.hooks[event]) ? out.hooks[event] : []).filter(
+      (g) => !g?.hooks?.some((h) => String(h?.command).includes('seat-hook.mjs') && h.command !== SEAT_HOOK.hooks[0].command),
+    );
+    const there = after.some((g) => g?.hooks?.some((h) => h?.command === SEAT_HOOK.hooks[0].command));
+    out.hooks[event] = there ? after : [...after, AFTER_BASH];
+  }
   const pre = Array.isArray(out.hooks.PreCompact) ? out.hooks.PreCompact : [];
   const present = pre.some((g) => g?.hooks?.some((h) => h?.command === PRECOMPACT_COMMAND));
   out.hooks.PreCompact = present ? pre : [...pre, { hooks: [{ type: 'command', command: PRECOMPACT_COMMAND, timeout: 10 }] }];
@@ -196,10 +206,11 @@ function doctor(args) {
     if (!existsSync(join(target, `.claude/atdd/scripts/${s}`))) problems.push(`.claude/atdd/scripts/${s}: missing (run init)`);
   }
   try {
-    const hooks = readJson(join(target, SETTINGS)).hooks?.PreToolUse ?? [];
-    const cmds = hooks.flatMap((g) => g?.hooks ?? []).map((h) => String(h?.command)).filter((c) => c.includes('seat-hook.mjs'));
-    if (cmds.length === 0) problems.push(`${SETTINGS}: the seat hook is not installed (run init)`);
-    else if (!cmds.includes(SEAT_HOOK.hooks[0].command)) problems.push(`${SETTINGS}: the seat hook is an older version that fails open (run init)`);
+    const hooks = readJson(join(target, SETTINGS)).hooks ?? {};
+    const cmds = (event) => (hooks[event] ?? []).flatMap((g) => g?.hooks ?? []).map((h) => String(h?.command)).filter((c) => c.includes('seat-hook.mjs'));
+    if (cmds('PreToolUse').length === 0) problems.push(`${SETTINGS}: the seat hook is not installed (run init)`);
+    else if (!cmds('PreToolUse').includes(SEAT_HOOK.hooks[0].command)) problems.push(`${SETTINGS}: the seat hook is an older version that fails open (run init)`);
+    for (const event of AFTER_EVENTS) if (!cmds(event).includes(SEAT_HOOK.hooks[0].command)) problems.push(`${SETTINGS}: the seat hook does not run on ${event} (run init)`);
   } catch {
     problems.push(`${SETTINGS}: missing or not valid JSON (run init)`);
   }
@@ -222,7 +233,7 @@ function doctor(args) {
   } catch {}
   const frozen = Array.isArray(cfg?.paths?.frozen) ? cfg.paths.frozen : [];
   for (const f of readdirSync(target)) {
-    if (/^(?:vitest|jest|playwright|cypress)\.config\.[cm]?[jt]s$|^vite\.config\.[cm]?[jt]s$/.test(f) && !frozen.includes(f)) {
+    if (/^(?:vitest|jest|playwright|cypress|vite|mocha|ava)\.config\.[cm]?[jt]s$|^\.mocharc(?:\.[cm]?[jt]s|\.json|\.ya?ml)?$/.test(f) && !frozen.includes(f)) {
       warnings.push(`${f}: the test runner config is not in paths.frozen; an agent can change what the acceptance tests run`);
     }
   }
@@ -269,7 +280,7 @@ function protectedAt(show) {
     seatAgent,
     test: (f) => {
       if (f.startsWith(MEMORY_DIR)) return Boolean(named) && f.startsWith(`${MEMORY_DIR}${named}/`);
-      return f.startsWith('.claude/') || isRolePath(f) || paths.some((x) => f === x || f.startsWith(`${x}/`));
+      return f.startsWith('.claude/') || f.startsWith('.github/') || isRolePath(f) || paths.some((x) => f === x || f.startsWith(`${x}/`));
     },
   };
 }

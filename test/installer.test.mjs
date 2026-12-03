@@ -38,6 +38,11 @@ describe('init', () => {
     assert.equal(s.hooks.PreToolUse.length, 1);
     assert.equal(s.hooks.PreToolUse[0].matcher, 'Bash|Edit|Write|MultiEdit|NotebookEdit');
     assert.match(s.hooks.PreToolUse[0].hooks[0].command, /seat-hook\.mjs/);
+    for (const event of ['PostToolUse', 'PostToolUseFailure']) {
+      assert.equal(s.hooks[event].length, 1, event);
+      assert.equal(s.hooks[event][0].matcher, 'Bash', event);
+      assert.equal(s.hooks[event][0].hooks[0].command, s.hooks.PreToolUse[0].hooks[0].command, event);
+    }
     assert.equal(s.hooks.PreCompact.length, 1);
     assert.match(s.hooks.PreCompact[0].hooks[0].command, /When compacting, keep/);
     assert.match(r.out, /Next steps/);
@@ -192,6 +197,16 @@ describe('doctor', () => {
     const r = cli('doctor', ready());
     assert.equal(r.status, 0, r.out);
     assert.match(r.out, /ok/);
+  });
+
+  it('reports a seat hook that does not run after Bash calls', () => {
+    const d = ready();
+    const s = JSON.parse(read(d, '.claude/settings.json'));
+    delete s.hooks.PostToolUseFailure;
+    put(d, '.claude/settings.json', JSON.stringify(s));
+    const r = cli('doctor', d);
+    assert.equal(r.status, 1);
+    assert.match(r.out, /does not run on PostToolUseFailure/);
   });
 
   it('reports missing configured paths on a fresh install', () => {
@@ -398,6 +413,29 @@ describe('verify-commits', () => {
     assert.equal(out.status, 1, 'evil merge');
     assert.match(out.out, /a\.test\.ts/);
     assert.equal(cli('verify-commits', r, '--base', base).status, 1, 'any base works: the range starts at the merge base');
+  });
+
+  it('needs a signature on a merge that resolves a conflict in a protected file, even by keeping one side', () => {
+    const { r } = signedRepo();
+    const step = (text, msg) => {
+      put(r, 'tests/acceptance/a.test.ts', text);
+      sh(r, 'git', 'add', '.');
+      sh(r, 'git', 'commit', '-q', '-S', '-m', msg);
+    };
+    step('base\n', 'a');
+    sh(r, 'git', 'checkout', '-q', '-b', 'story');
+    step('story\n', 'story side');
+    sh(r, 'git', 'checkout', '-q', 'main');
+    step('main\n', 'main side');
+    const main = sh(r, 'git', 'rev-parse', 'HEAD');
+    sh(r, 'git', 'checkout', '-q', 'story');
+    assert.notEqual(spawnSync('git', ['merge', '-q', 'main'], { cwd: r }).status, 0, 'the merge conflicts');
+    sh(r, 'git', 'checkout', '--ours', 'tests/acceptance/a.test.ts');
+    sh(r, 'git', 'add', '.');
+    sh(r, 'git', 'commit', '-q', '--no-edit');
+    const out = cli('verify-commits', r, '--base', main);
+    assert.equal(out.status, 1, out.out);
+    assert.match(out.out, /a\.test\.ts/);
   });
 
   it('sees a protected file moved away inside a merge, not only its new name', () => {

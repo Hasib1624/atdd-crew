@@ -139,10 +139,18 @@ repo root above it (each folder holding the config, and the project), so a decoy
 root speaks. Shell words are cut at shell punctuation before a worktree path is resolved, and searches (`grep`,
 `git log`) skip the approval check only when nothing in the command can run text. Other agents and the main session edit none of
 `.claude/**` or the waivers file, bar their own memory; `approved.json` and `approvals.log` are written only by the
-approve command. The hook takes the project dir from `CLAUDE_PROJECT_DIR`, resolves symlinks, checks each segment of a
-shell command on its own, and fails closed (its settings entry ends `|| exit 2`).
+approve command. git's local hooks and config (`.git/config`, `.git/hooks/`, `.git/info/`, and `git config` writes)
+stay with the human too: git never commits them, so CI cannot see them, and they run code in the human's terminal.
+The hook takes the project dir from `CLAUDE_PROJECT_DIR` and fails closed (its settings entry ends `|| exit 2`). For
+Edit and Write it resolves the real path, symlinks included. For Bash it reads the command as the shell would: quotes
+and backslashes dropped, braces expanded, each segment on its own, path words resolved (`..`, symlinks, a literal
+`cd`). A segment naming a protected path passes only when its leading command just reads (`cat`, `grep`, `git log`,
+a script file run by `node`) and uses none of that command's writing flags (`sed -i`, `sort -o`, `--output`); any
+other command counts as a write. After each Bash call (PostToolUse and PostToolUseFailure) the same script compares
+the role files and git's local files with a snapshot taken before the call, and reports any change, by whatever route,
+to the agent. It reports and does not restore: the human may be editing those files by hand at the same moment.
 
-The hook is a seatbelt, not a sandbox: Bash is read as text. The trust anchor is CI (`.github/workflows/atdd-trust.yml`,
+The hook is a seatbelt, not a sandbox: Bash is read as text, and only the role files are checked by effect. The trust anchor is CI (`.github/workflows/atdd-trust.yml`,
 pinned to an atdd-crew commit). Its one job, `atdd-trust`, has one trigger, `pull_request_target` (the base branch's
 workflow), so no other event reports it as skipped; it checks out the PR and runs only the pinned package from outside
 it: `check --strict` (a missing manifest or config fails) and
@@ -183,7 +191,7 @@ node bin/atdd-crew.mjs verify-commits [target-dir] (--base <ref> [--head <ref>] 
   `operator-seat.json`, `docs/stories/README.md` and `.claude/agent-memory/**` are never overwritten, even with `--force`. Merges into `<target>/.claude/settings.json`
   (creates it if missing, preserves everything else, no duplicates on re-run):
   `permissions.deny` gets `Edit(.claude/atdd/approved.json)` and
-  `Write(.claude/atdd/approved.json)`; `hooks.PreToolUse` gets the seat hook; `hooks.PreCompact` gets the keep/drop
+  `Write(.claude/atdd/approved.json)`; `hooks.PreToolUse` gets the seat hook, and `hooks.PostToolUse` and `hooks.PostToolUseFailure` get it for Bash; `hooks.PreCompact` gets the keep/drop
   echo hook from the source. Prints next steps (edit config, wire pending exclusion,
   write a first story, run `/acceptance-tdd-batch <id>`).
 - `doctor`: checks config parses, configured paths exist, commands are set, seat file

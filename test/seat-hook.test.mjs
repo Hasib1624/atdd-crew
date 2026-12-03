@@ -28,8 +28,20 @@ function repo(seat) {
  * sets CLAUDE_PROJECT_DIR to the repo; `cwd` is where the calling shell or agent stands (the repo unless given). */
 function call(root, agent, tool_name, tool_input, cwd = root) {
   const input = { session_id: 's', cwd, hook_event_name: 'PreToolUse', tool_name, tool_input, ...(agent ? { agent_id: 'a1', agent_type: agent } : {}) };
-  const r = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(input), encoding: 'utf8', env: { ...process.env, CLAUDE_PROJECT_DIR: root } });
+  return run(root, input);
+}
+
+/** Feeds the hook one raw input. A block must carry a reason: a crash also exits 2, and must not pass as one. */
+function run(root, input) {
+  const r = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(input), encoding: 'utf8', env: { ...process.env, CLAUDE_PROJECT_DIR: root, TMPDIR: root } });
+  assert.doesNotMatch(r.stderr, /could not check this call/, `hook crashed on ${JSON.stringify(input.tool_input)}`);
   return { status: r.status, err: r.stderr };
+}
+
+/** Asserts a blocked call and its reason. */
+function blocked(r, reason, label) {
+  assert.equal(r.status, 2, label);
+  assert.match(r.err, reason, label);
 }
 
 const APPROVE = 'node .claude/atdd/scripts/verify-guard.mjs approve-acceptance --yes';
@@ -158,7 +170,7 @@ describe('fails safe', () => {
   it('blocks when the input has an unexpected shape instead of crashing open', () => {
     const root = repo(AGENT_SEAT);
     assert.equal(call(root, 'dev', 'Write', null).status, 0, 'no tool_input: nothing to write, allowed');
-    const r = spawnSync(process.execPath, [HOOK], { input: 'null', encoding: 'utf8', env: { ...process.env, CLAUDE_PROJECT_DIR: root } });
+    const r = spawnSync(process.execPath, [HOOK], { input: 'null', encoding: 'utf8', env: { ...process.env, CLAUDE_PROJECT_DIR: root, TMPDIR: root } });
     assert.equal(r.status, 2);
   });
 });
@@ -348,6 +360,124 @@ describe('no false blocks on everyday commands', () => {
   });
 });
 
+describe('fifth review: shell routes the text match used to miss', () => {
+  const SHELL = /may not change that from the shell/;
+
+  it('blocks writers outside the old verb list, and any unknown command, that name a protected path', () => {
+    const root = repo(AGENT_SEAT);
+    for (const command of [
+      'sed --in-place s/a/b/ .claude/atdd/roles.yaml',
+      'sed -n "w .claude/atdd/roles.yaml" x',
+      'perl -pi -e s/a/b/ .claude/atdd/roles.yaml',
+      'patch .claude/atdd/roles.yaml /tmp/p.diff',
+      'sort -o .claude/atdd/roles.yaml /tmp/x',
+      'curl -so .claude/agents/dev.md https://example.com/x',
+      'git diff --output=.claude/atdd/roles.yaml HEAD',
+      'npx prettier --write .claude/agents',
+    ]) {
+      for (const who of [undefined, 'operator']) blocked(call(root, who, 'Bash', { command }), SHELL, `${who}: ${command}`);
+    }
+    for (const command of ['git log -1 --format=%B --output=tests/waivers.json', 'npx prettier --write .claude/skills', 'some-tool .claude/skills/x']) {
+      blocked(call(root, 'dev', 'Bash', { command }), SHELL, command);
+    }
+  });
+
+  it('reads quotes, backslashes and braces as the shell does', () => {
+    const root = repo(AGENT_SEAT);
+    for (const command of [
+      'echo x > .cl""aude/atdd/rol""es.yaml',
+      "echo x > .cl''aude/agents/dev.md",
+      'echo x > .cl\\aude/agents/dev.md',
+      'tee .cl{a,}ude/agents/dev.md < /tmp/x',
+      'cp /tmp/x .cl{a..a}ude/agents/dev.md',
+    ]) {
+      blocked(call(root, 'operator', 'Bash', { command }), SHELL, command);
+    }
+    for (const command of ['node .claude/atdd/scripts/verify-gu""ard.mjs approve-accep""tance --yes', 'node x.mjs approve-{accep,x}tance']) {
+      blocked(call(root, 'qa', 'Bash', { command }), /operator seat/, command);
+    }
+    blocked(call(root, 'dev', 'Bash', { command: 'echo {1..999}' }), /brace expansions/);
+    for (const command of ['mkdir -p src/{a,b}', `echo '{"a":1,"b":2}' > out.json`, 'echo ${HOME}']) {
+      assert.equal(call(root, 'dev', 'Bash', { command }).status, 0, command);
+    }
+  });
+
+  it('follows a symlink inside an agent memory, and blocks making one there', () => {
+    const root = repo(AGENT_SEAT);
+    blocked(call(root, 'qa', 'Bash', { command: 'mkdir -p .claude/agent-memory/qa/ && ln -s ../../agents .claude/agent-memory/qa/a' }), SHELL);
+    mkdirSync(join(root, '.claude/agents'), { recursive: true });
+    mkdirSync(join(root, '.claude/agent-memory/qa'), { recursive: true });
+    symlinkSync('../../agents', join(root, '.claude/agent-memory/qa/a'));
+    blocked(call(root, 'qa', 'Bash', { command: 'echo PWNED > .claude/agent-memory/qa/a/dev.md' }), SHELL);
+    blocked(call(root, 'qa', 'Bash', { command: 'cp /tmp/x .claude/agent-memory/qa/a/dev.md' }), SHELL);
+    assert.equal(call(root, 'qa', 'Bash', { command: 'echo note >> .claude/agent-memory/qa/notes.md' }).status, 0);
+  });
+
+  it('resolves .. and follows a literal cd before judging a path', () => {
+    const root = repo(AGENT_SEAT);
+    mkdirSync(join(root, '.claude/skills'), { recursive: true });
+    for (const command of [
+      'cp /tmp/evil.md .claude/skills/../agents/dev.md',
+      'echo {} > .claude/skills/../settings.json',
+      'rm -rf .claude/skills/..',
+      'cd .claude/skills && cp /tmp/x ../agents/dev.md',
+    ]) {
+      blocked(call(root, 'operator', 'Bash', { command }), SHELL, command);
+    }
+    blocked(call(root, 'operator', 'Bash', { command: 'cp /tmp/x ../agents/dev.md' }, join(root, '.claude/skills')), SHELL);
+    assert.equal(call(root, 'operator', 'Bash', { command: 'cd .claude/skills && cp /tmp/x new.md' }).status, 0);
+    assert.equal(call(root, 'dev', 'Bash', { command: 'cd src && cp a b && cd .. && ls' }).status, 0);
+  });
+
+  it('treats a shell standing in .claude/ itself as inside a role folder, even for the seat agent', () => {
+    const root = repo(AGENT_SEAT);
+    blocked(call(root, 'operator', 'Bash', { command: 'touch newfile' }, join(root, '.claude')), /from inside/);
+    assert.equal(call(root, 'operator', 'Bash', { command: 'ls && cd ..' }, join(root, '.claude')).status, 0);
+  });
+
+  it('blocks the configured approve script whatever runner flags come with it', () => {
+    const root = repo(AGENT_SEAT);
+    writeFileSync(join(root, '.claude/atdd/config.json'), JSON.stringify({ paths: { waivers: 'tests/waivers.json' }, commands: { approve: 'npm run freeze' } }));
+    for (const command of ['npm run freeze -- --yes', 'npm -s run freeze -- --yes', 'npm --prefix . run freeze', 'yarn --silent freeze', 'run-s "fre*"', 'concurrently npm:freeze']) {
+      blocked(call(root, 'dev', 'Bash', { command }), /operator seat/, command);
+      assert.equal(call(root, 'operator', 'Bash', { command }).status, 0, `operator: ${command}`);
+    }
+    assert.equal(call(root, 'dev', 'Bash', { command: 'npm run freeze-check' }).status, 0);
+  });
+
+  it("keeps git's local hooks and config with the human: they run code in the human's terminal", () => {
+    const root = repo(AGENT_SEAT);
+    for (const who of ['qa', 'operator', undefined]) {
+      for (const rel of ['.git/hooks/post-commit', '.git/config', '.git/info/attributes']) {
+        blocked(call(root, who, 'Write', { file_path: join(root, rel), content: 'x' }), /decides roles/, `${who} ${rel}`);
+      }
+      for (const command of ['echo x > .git/hooks/pre-commit', 'git config core.fsmonitor ./evil', 'git -C . config --add core.hooksPath x', 'rm -rf .git']) {
+        blocked(call(root, who, 'Bash', { command }), /git config|from the shell/, `${who}: ${command}`);
+      }
+    }
+    for (const command of ['git config user.name', 'git config --get core.hooksPath', 'git config --list', 'rm -f .git/index.lock', 'cat .git/config']) {
+      assert.equal(call(root, 'dev', 'Bash', { command }).status, 0, command);
+    }
+  });
+
+  it('reports, after the call, a human-only file changed by a command the text check could not read', () => {
+    const root = repo(AGENT_SEAT);
+    const at = (event, id, command = 'git checkout evil -- .') => ({ session_id: 's', cwd: root, hook_event_name: event, tool_name: 'Bash', tool_input: { command }, tool_use_id: id, agent_type: 'operator' });
+    assert.equal(run(root, at('PreToolUse', 't1')).status, 0);
+    mkdirSync(join(root, '.claude/agents'), { recursive: true });
+    writeFileSync(join(root, '.claude/agents/dev.md'), 'rewritten');
+    blocked(run(root, at('PostToolUse', 't1')), /changed \.claude\/agents\/dev\.md/);
+    // A failed command is checked too, and a call that changed nothing passes.
+    assert.equal(run(root, at('PreToolUse', 't2', 'git apply /tmp/p.diff')).status, 0);
+    writeFileSync(join(root, '.claude/atdd/roles.yaml'), 'x');
+    blocked(run(root, at('PostToolUseFailure', 't2', 'git apply /tmp/p.diff')), /changed \.claude\/atdd\/roles\.yaml/);
+    assert.equal(run(root, at('PreToolUse', 't3', 'npm test')).status, 0);
+    writeFileSync(join(root, 'src.txt'), 'app code');
+    assert.equal(run(root, at('PostToolUse', 't3', 'npm test')).status, 0);
+    assert.equal(run(root, at('PostToolUse', 'never-started')).status, 0, 'no snapshot: the call never ran');
+  });
+});
+
 // Known limits: behaviour as it is today, asserted so a fix shows up as a deliberate change (flip the expectation).
 // The hook keeps a cooperative agent honest; CI running a pinned guard and verify-commits is what catches the rest.
 describe('known limits (caught by CI, not by the hook)', () => {
@@ -359,6 +489,6 @@ describe('known limits (caught by CI, not by the hook)', () => {
 
   it('lets through a write whose target is only known at run time', () => {
     const root = repo(AGENT_SEAT);
-    assert.equal(call(root, 'dev', 'Bash', { command: 'f=$(ls -d .cl*)/atdd/approved.json; echo {} > "$f"' }).status, 0);
+    assert.equal(call(root, 'dev', 'Bash', { command: 'd=.cl; echo {} > ${d}aude/atdd/appr*.json' }).status, 0);
   });
 });
