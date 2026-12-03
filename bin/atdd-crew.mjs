@@ -27,6 +27,8 @@ const SEAT_HOOK = { matcher: 'Bash|Edit|Write|MultiEdit|NotebookEdit', hooks: [{
 // The same script after each Bash call (done or failed): reports a human-only file the command changed by any route.
 const AFTER_BASH = { matcher: 'Bash', hooks: SEAT_HOOK.hooks };
 const AFTER_EVENTS = ['PostToolUse', 'PostToolUseFailure'];
+// Test runner config files at the repo root (doctor warns; CI's strict check fails). Kept in step with verify-guard.mjs.
+const RUNNER_CONFIG = /^(?:(?:vitest|jest|playwright|cypress|vite|mocha|ava)\.(?:config|workspace)|karma\.conf)\.(?:[cm]?[jt]s|json)$|^\.mocharc(?:\.[cm]?[jt]s|\.json|\.ya?ml)?$/;
 const PIN = '__ATDD_CREW_REF__'; // replaced in the CI workflow with the atdd-crew commit being installed
 const PRECOMPACT_COMMAND =
   'echo "When compacting, keep: current story and criterion status; branch and uncommitted changes; the user\'s decisions and approvals (quoted, with who gave them); open gates and failing tests with their error output; the next step. Drop: file contents, tool logs and exploration that led nowhere. Cite repo files by path."';
@@ -233,8 +235,12 @@ function doctor(args) {
   } catch {}
   const frozen = Array.isArray(cfg?.paths?.frozen) ? cfg.paths.frozen : [];
   for (const f of readdirSync(target)) {
-    if (/^(?:vitest|jest|playwright|cypress|vite|mocha|ava)\.config\.[cm]?[jt]s$|^\.mocharc(?:\.[cm]?[jt]s|\.json|\.ya?ml)?$/.test(f) && !frozen.includes(f)) {
+    if (RUNNER_CONFIG.test(f) && !frozen.includes(f)) {
       warnings.push(`${f}: the test runner config is not in paths.frozen; an agent can change what the acceptance tests run`);
+    }
+    // Tracked git hooks (husky, lefthook) run in the human's terminal like .git/hooks, but any agent may edit them.
+    if (/^(?:\.husky|\.githooks|\.?lefthook\.ya?ml|\.pre-commit-config\.yaml)$/.test(f) && !frozen.includes(f)) {
+      warnings.push(`${f}: git hooks the human's terminal runs, not in paths.frozen; an agent can put code in them (add ${f} to paths.frozen)`);
     }
   }
   for (const p of problems) console.log(`problem: ${p}`);

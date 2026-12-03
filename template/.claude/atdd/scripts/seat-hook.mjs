@@ -9,12 +9,13 @@
 //   - Every other agent, and the main session, writes none of .claude/** or the waivers file, bar its own memory.
 //   - approved.json and approvals.log are written only by the approve command.
 // Before a Bash call the hook reads the command as text; after it, it compares the human-only files with a snapshot
-// taken before, so a command that changed them by any route (a branch switch, a script) is reported.
+// taken before, so a foreground command that changed them by another route (a checkout, a script) is reported.
 // Exit 2 blocks the call and tells the agent why; exit 0 lets it through. Any error blocks (fails closed).
 // This is a seatbelt for a cooperative agent, not a sandbox: the backstop is CI (atdd-crew check and verify-commits,
 // run from a pinned release). Imports only `node:` built-ins.
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 
@@ -34,17 +35,21 @@ const GUARD_WRITTEN = ['.claude/atdd/approved.json', '.claude/atdd/approvals.log
 // glob. A bare `agents/` or `settings.json` only counts under .claude (a shell standing inside .claude is checked apart).
 const ROLE_TEXT = /operator-seat|roles\.yaml|allowed_signers|agent_signers|atdd\/scripts|atdd\/config\.json|verify-guard|seat-hook|\.claude\/agents\b|\.claude\/settings(?:\.local)?\.json|\.github\/workflows|\.github\/?(?=$|[\s*?;|&)])|\.git\/(?:config|hooks|info)\b|\.git\/?(?=$|[\s*?;|&)])|\.g[\w-]*[*?[]|approved\.json|approvals\.log|\.claude(?:\/atdd)?\/?(?=$|[\s*?;|&)])|\.c[\w-]*[*?[]|\.claude\/(?:atdd\/)?\S*[*?[]/;
 // shortcut: Bash is read as text, so a command that builds a path at run time (variables, a script it wrote) gets past
-// the text check; the after-call snapshot catches it for human-only files, CI for the rest. Upgrade to a sandboxed
-// shell if agents must be contained, not just kept honest.
+// the text check; the after-call snapshot catches it for human-only files changed in the foreground, CI for the rest.
+// Upgrade to a sandboxed shell if agents must be contained, not just kept honest.
 // Writes hidden in commands that otherwise only read (see READ_CMDS), and writers later in a segment (`xargs rm`).
 const WRITE_VERB =
-  /\btee\b|\bsed\b.*(?:\s-[a-zA-Z]*i|--in-place|[/;\s}][wWe]\s)|\bsort\b.*\s-[a-zA-Z]*o|\btree\b.*\s-o\b|--output\b|\bperl\b|\bruby\b|\bawk\b|\bpatch\b|\bcurl\b|\bwget\b|\b(?:mv|cp|rm|ln|truncate|chmod|chown|install|dd|touch|mkdir|rsync|unlink|find)\b|writeFile|appendFile|\bnode\s+(?:-e|--eval|-p)|\bpython3?\s+-c|\bgit\s+(?:-[Cc]\s+\S+\s+|--?[\w-]+(?:=\S+)?\s+)*(?:checkout|switch|restore|reset|apply|am|stash|mv|rm|clean|config)\b/;
+  /\btee\b|\bsed\b.*(?:\s-[a-zA-Z]*i|--in-place|[/;\s}][wWe]\s)|\bsort\b.*\s-[a-zA-Z]*o|\btree\b.*\s-o\b|\bfind\b.*\s-(?:delete|exec|execdir|ok|okdir|fprint0?|fprintf|fls)\b|--output\b|\bperl\b|\bruby\b|\bawk\b|\bpatch\b|\bcurl\b|\bwget\b|\b(?:mv|cp|rm|ln|truncate|chmod|chown|install|dd|touch|mkdir|rsync|unlink)\b|writeFile|appendFile|\bnode\s+(?:-e|--eval|-p)|\bpython3?\s+-c|\bgit\s+(?:-[Cc]\s+\S+\s+|--?[\w-]+(?:=\S+)?\s+)*(?:checkout|switch|restore|reset|apply|am|stash|mv|rm|clean|config)\b/;
 // Commands that only read (WRITE_VERB catches their writing flags), and git subcommands that leave files alone.
 // A segment that names a protected path with any other leading command counts as a write.
-const READ_CMDS = new Set(['cat', 'head', 'tail', 'less', 'more', 'grep', 'egrep', 'fgrep', 'rg', 'ag', 'ls', 'tree', 'wc', 'stat', 'file', 'diff', 'cmp', 'comm', 'jq', 'sed', 'sort', 'cut', 'tr', 'echo', 'printf', 'test', '[', 'realpath', 'readlink', 'du', 'basename', 'dirname', 'md5sum', 'sha1sum', 'sha256sum', 'sha512sum', 'shasum', 'od', 'hexdump', 'strings', 'column', 'nl', 'pwd', 'true', 'false', 'cd', 'pushd', 'popd']);
+const READ_CMDS = new Set(['cat', 'head', 'tail', 'less', 'more', 'grep', 'egrep', 'fgrep', 'rg', 'ag', 'ls', 'tree', 'find', 'wc', 'stat', 'file', 'diff', 'cmp', 'comm', 'jq', 'sed', 'sort', 'cut', 'tr', 'echo', 'printf', 'test', '[', 'realpath', 'readlink', 'du', 'basename', 'dirname', 'md5sum', 'sha1sum', 'sha256sum', 'sha512sum', 'shasum', 'od', 'hexdump', 'strings', 'column', 'nl', 'pwd', 'true', 'false', 'cd', 'pushd', 'popd']);
 const READ_GIT = new Set(['log', 'show', 'diff', 'status', 'grep', 'blame', 'ls-files', 'ls-tree', 'cat-file', 'rev-parse', 'add', 'commit', 'check-ignore', 'shortlog', 'describe', 'rev-list', 'merge-base', 'diff-tree']);
+// Checkers that only report, run directly or through npx/pnpm dlx; prettier and eslint only without their write flags.
+const CHECKERS = new Set(['actionlint', 'yamllint', 'shellcheck', 'markdownlint', 'markdownlint-cli2']);
 // Running a script file (not inline code) reads the script; what the script then does is the known limit above.
 const SCRIPT_RUNNER = /^(?:node|nodejs|python3?|bash|sh|zsh)$/;
+// Words that run the rest of the segment as the command: `sudo git config ...` is a git config.
+const WRAPPERS = new Set(['sudo', 'time', 'command', 'nice', 'nohup', 'exec', 'builtin']);
 // Any output redirect: `>`, `>>`, `>|`, `1>`, `2>>`, `&>`, `&>>`, `>&file`, `1<>file`, `3>` (an `exec 3>file`).
 const REDIRECT = /(?:\d+|&)?(?:<>|>&|>>?\|?)\s*([^\s;&|)<>]+)/g;
 // What a redirect writes to, or null for a duplicated or closed descriptor (`2>&1`, `>&-`) and /dev/null.
@@ -54,7 +59,15 @@ const target = (t) => (/^(?:\d+-?|-)$/.test(t) || t === '/dev/null' ? null : t);
 const SHELL_WORD = `[^\\s'"<>;&|(){}\`$,]`;
 const IN_WORKTREE = new RegExp(`${SHELL_WORD}*\\.claude\\/worktrees\\/${SHELL_WORD}+`, 'g');
 const WORKTREE_ROOT = /^\.claude\/worktrees\/[^/]+$/;
+// A quoted heredoc fed to `cat` is data (a commit or PR body), not commands: `cat <<'EOF' ... EOF`. Unquoted ones
+// expand `$(...)`, and one piped on (`| bash`) runs, so both stay in view.
+const DATA_HEREDOC = /(\bcat\s+<<-?\s*)(['"])(\w+)\2([^\n|;&]*)\n[\s\S]*?\n[ \t]*\3[ \t]*(?=\n|$)/g;
+// Message arguments of `git commit` and `gh pr|issue|release` that cannot expand anything: text, not commands.
+const MESSAGE_ARG = /(\s(?:-m|--message|-t|--title|-b|--body)(?:\s+|=))(?:'[^']*'|"[^"$`\\]*")/g;
 const MAX_EXPANSIONS = 256;
+// git config sections that can run code or change who signs; remote.*, branch.* and the like change on every push.
+const RISKY_GIT = /^(?:core|include|includeif|alias|filter|diff|merge|credential|gpg|sequence|pager|interactive|url|http|protocol|ssh|commit|tag|user|safe|uploadpack|receive)$/i;
+const SNAPSHOT_TTL_MS = 24 * 60 * 60 * 1000;
 
 const block = (why) => {
   process.stderr.write(`atdd seat-hook: ${why}\n`);
@@ -94,6 +107,7 @@ const readText = (file) => {
   }
 };
 
+const sha = (data) => createHash('sha256').update(data).digest('hex');
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const under = (rel, list) => list.some((d) => (d.endsWith('/') ? rel.startsWith(d) || `${rel}/` === d : rel === d));
 const isRole = (rel) => ['.claude', '.claude/atdd', '.github', '.git'].includes(rel) || under(rel, [...ROLE_FILES, ...ROLE_DIRS, ...GIT_LOCAL]);
@@ -103,65 +117,141 @@ const count = (text) => (String(text ?? '').match(CALLS_GUARD) ?? []).length;
 /** Text as the shell will see it once quotes and backslashes are gone: `.cl""aude` and `.cl\aude` are `.claude`. */
 const unquote = (s) => s.replace(/['"\\]/g, '').replace(/\/(?:\.?\/)+/g, '/');
 
-/** Every brace expansion of `s` (`{a,b}`, `{a..c}`, `{1..3}`), or null past MAX_EXPANSIONS. `${var}` is left alone. */
-function expand(s) {
-  const m = s.match(/(?<!\$)\{([^{}\s]*(?:,|\.\.)[^{}\s]*)\}/);
-  if (!m) return [s];
-  let alts = m[1].split(',');
-  const range = m[1].match(/^(-?\d+|[a-zA-Z])\.\.(-?\d+|[a-zA-Z])$/);
-  if (range) {
-    const num = /\d/.test(range[1]);
-    const [a, b] = num ? [Number(range[1]), Number(range[2])] : [range[1].charCodeAt(0), range[2].charCodeAt(0)];
-    if (Math.abs(b - a) >= MAX_EXPANSIONS) return null;
-    alts = [];
-    for (let i = a; a <= b ? i <= b : i >= b; i += a <= b ? 1 : -1) alts.push(num ? String(i) : String.fromCharCode(i));
+/** Index where the first command segment ends (`;`, `&`, `|` or a newline outside quotes). */
+function firstSegmentEnd(s) {
+  let quote = null;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (quote) {
+      if (c === quote) quote = null;
+      else if (c === '\\' && quote === '"') i++;
+    } else if (c === "'" || c === '"') quote = c;
+    else if (c === '\\') i++;
+    else if (/[;&|\n]/.test(c)) return i;
   }
-  const out = [];
-  for (const alt of alts) {
-    const more = expand(s.slice(0, m.index) + alt + s.slice(m.index + m[0].length));
-    if (!more || out.push(...more) > MAX_EXPANSIONS) return null;
-  }
-  return out;
+  return s.length;
 }
 
-/** The command a segment runs, past `VAR=x`, `sudo`, `time` and a leading `(`. */
+/**
+ * Every brace expansion of `s` as bash makes it (`{a,b}`, `{a..c}`), or null past MAX_EXPANSIONS. What bash leaves
+ * as it is stays literal: `${var}`, `{x}`, `{1..z}`. Numeric ranges stay literal too: no protected name has a digit.
+ */
+function expand(s) {
+  for (const m of s.matchAll(/(?<!\$)\{([^{}\s]*)\}/g)) {
+    let alts = null;
+    if (m[1].includes(',')) alts = m[1].split(',');
+    else {
+      const range = m[1].match(/^([a-zA-Z])\.\.([a-zA-Z])$/);
+      if (range) {
+        const [a, b] = [range[1].charCodeAt(0), range[2].charCodeAt(0)];
+        alts = [];
+        for (let i = a; a <= b ? i <= b : i >= b; i += a <= b ? 1 : -1) alts.push(String.fromCharCode(i));
+      }
+    }
+    if (!alts) continue;
+    const out = [];
+    for (const alt of alts) {
+      const more = expand(s.slice(0, m.index) + alt + s.slice(m.index + m[0].length));
+      if (!more || out.push(...more) > MAX_EXPANSIONS) return null;
+    }
+    return out;
+  }
+  return [s];
+}
+
+/** The command a segment runs, past `VAR=x`, `sudo`, `exec`, `env ...`, `xargs ...` and a leading `(`. */
 function leadingWords(segment) {
   const w = segment.trim().split(/\s+/);
   w[0] = (w[0] ?? '').replace(/^[({!]+/, '');
-  while (w.length && (!w[0] || /^\w+=/.test(w[0]) || ['sudo', 'time', 'command', 'nice', 'nohup'].includes(w[0]))) w.shift();
+  while (w.length) {
+    if (!w[0] || /^\w+=/.test(w[0]) || WRAPPERS.has(w[0])) w.shift();
+    else if (w[0] === 'env' || w[0] === 'xargs') {
+      const takesValue = w[0] === 'env' ? /^-[uCS]$/ : /^-[nIPLdsEa]$/;
+      w.shift();
+      while (w.length && (w[0].startsWith('-') || /^\w+=/.test(w[0]))) w.splice(0, takesValue.test(w[0]) ? 2 : 1);
+    } else break;
+  }
   return w;
+}
+
+/** The git subcommand of a segment (`git -C x merge` is `merge`), or null when it is not git. */
+function gitSub(segment) {
+  const w = leadingWords(segment);
+  if (basename(w[0] ?? '') !== 'git') return null;
+  let i = 1;
+  while (i < w.length && w[i].startsWith('-')) i += /^-[Cc]$/.test(w[i]) ? 2 : 1;
+  return { sub: w[i] ?? '', args: w.slice(i + 1) };
+}
+
+/** A checker that only reports: actionlint and the like, `prettier --check`, `eslint` without --fix or -o. */
+function checker(tool, args) {
+  if (CHECKERS.has(tool)) return true;
+  if (tool === 'prettier') return args.some((a) => /^(?:--check|-c|--list-different|-l)$/.test(a)) && !args.some((a) => /^(?:--write|-w)$/.test(a));
+  if (tool === 'eslint') return !args.some((a) => /^(?:--fix|-o|--output-file)(?:=|$)/.test(a));
+  return false;
 }
 
 /** True when a segment's leading command only reads (its writing flags are WRITE_VERB's job). */
 function readOnly(segment) {
   const w = leadingWords(segment);
   const cmd = basename(w[0] ?? '');
-  if (READ_CMDS.has(cmd)) return true;
-  if (cmd === 'git') {
-    let i = 1;
-    while (i < w.length && w[i].startsWith('-')) i += /^-[Cc]$/.test(w[i]) ? 2 : 1;
-    return READ_GIT.has(w[i]);
+  if (READ_CMDS.has(cmd) || checker(cmd, w.slice(1))) return true;
+  const git = gitSub(segment);
+  if (git) return READ_GIT.has(git.sub);
+  const runner = cmd === 'npx' || cmd === 'bunx' ? 1 : ['pnpm', 'yarn', 'bun'].includes(cmd) && ['dlx', 'exec', 'x'].includes(w[1]) ? 2 : 0;
+  if (runner) {
+    let i = runner;
+    while (i < w.length && w[i].startsWith('-')) i++;
+    return checker(basename(w[i] ?? '').replace(/(.)@[^/]*$/, '$1'), w.slice(i + 1));
   }
   return SCRIPT_RUNNER.test(cmd) && Boolean(w[1]) && !w[1].startsWith('-');
 }
 
-/** True for a `git config` that sets something: it can make git run code in the human's terminal (core.fsmonitor). */
+/** True for a `git config` that sets something: it can make git run code in the human's terminal (core.fsmonitor).
+ * Found wherever git sits in the segment, so `env git config ...` and `xargs git config ...` count. */
 function gitConfigWrite(segment) {
-  const w = leadingWords(segment);
-  if (basename(w[0] ?? '') !== 'git') return false;
-  let i = 1;
+  const w = segment.trim().split(/\s+/).map((x) => x.replace(/^[({!]+/, ''));
+  const g = w.findIndex((x) => basename(x) === 'git');
+  if (g < 0) return false;
+  let i = g + 1;
   while (i < w.length && w[i].startsWith('-')) i += /^-[Cc]$/.test(w[i]) ? 2 : 1;
   if (w[i] !== 'config') return false;
   const args = w.slice(i + 1);
   if (args.some((a) => /^(?:--get\S*|--list|-l|get|list|--show-\S+)$/.test(a))) return false;
+  if (w.slice(0, g).includes('xargs')) return true; // xargs adds the value
   return args.filter((a) => !a.startsWith('-')).length !== 1 || args.some((a) => /^(?:--(?:unset|add|replace|edit|remove|rename)\S*|-e|set|unset|edit)$/.test(a));
 }
 
-/** sha256 of each human-only file (and git's local config, hooks and info) under `root`, keyed by repo path. */
+/** git's common directory for a work tree (`.git` itself, or where a `.git` file points), or null. */
+function gitCommonDir(root) {
+  const dot = join(root, '.git');
+  try {
+    if (lstatSync(dot).isDirectory()) return dot;
+    const gitdir = resolve(root, readFileSync(dot, 'utf8').match(/^gitdir:\s*(.+)$/m)[1].trim());
+    const common = join(gitdir, 'commondir');
+    return existsSync(common) ? resolve(gitdir, readFileSync(common, 'utf8').trim()) : gitdir;
+  } catch {
+    return null;
+  }
+}
+
+/** git config text, cut to the sections that can run code or change who signs. */
+const riskyConfig = (text) => {
+  let keep = false;
+  return text
+    .split('\n')
+    .filter((line) => {
+      const section = line.match(/^\s*\[\s*([\w-]+)/);
+      if (section) keep = RISKY_GIT.test(section[1]);
+      return keep && line.trim() !== '';
+    })
+    .join('\n');
+};
+
+/** sha256 of each human-only file, the approval files and git's local hooks and config under `root`, by repo path. */
 function snapshot(root) {
   const out = {};
-  const add = (rel) => {
-    const p = join(root, rel);
+  const add = (rel, p) => {
     let st;
     try {
       st = lstatSync(p);
@@ -169,18 +259,43 @@ function snapshot(root) {
       return;
     }
     if (st.isSymbolicLink()) out[rel] = `link:${readlinkSync(p)}`;
-    else if (st.isDirectory()) for (const e of readdirSync(p)) add(`${rel}/${e}`);
-    else out[rel] = createHash('sha256').update(readFileSync(p)).digest('hex');
+    else if (st.isDirectory()) for (const e of readdirSync(p)) add(`${rel}/${e}`, join(p, e));
+    else out[rel] = sha(rel === '.git/config' ? riskyConfig(readFileSync(p, 'utf8')) : readFileSync(p));
   };
-  for (const p of [...ROLE_FILES, ...ROLE_DIRS, ...GIT_LOCAL]) add(p.replace(/\/$/, ''));
+  for (const p of [...ROLE_FILES, ...ROLE_DIRS, ...GUARD_WRITTEN]) add(p.replace(/\/$/, ''), join(root, p));
+  const common = gitCommonDir(root);
+  if (common) for (const p of GIT_LOCAL) add(p.replace(/\/$/, ''), join(common, p.slice('.git/'.length)));
   return out;
+}
+
+/** sha256 of `rel` as committed at HEAD (same form as snapshot()), or null when HEAD does not have it. */
+function atHead(root, rel) {
+  const r = spawnSync('git', ['-C', root, 'show', `HEAD:${rel}`], { maxBuffer: 64 * 1024 * 1024 });
+  return r.status === 0 ? sha(r.stdout) : null;
+}
+
+/** A private folder for snapshots, so another user on the machine cannot read or plant them. */
+function snapshotDir() {
+  const dir = join(tmpdir(), `atdd-seat-${process.getuid?.() ?? 'user'}`);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return dir;
 }
 
 /** Where the before-snapshot of one Bash call lives: keyed by project, session and tool call. */
 const snapshotFile = (project, input) => {
   const id = `${project}\0${input.session_id ?? ''}\0${input.tool_use_id ?? JSON.stringify(input.tool_input ?? {})}`;
-  return join(tmpdir(), `atdd-seat-${createHash('sha256').update(id).digest('hex').slice(0, 24)}.json`);
+  return join(snapshotDir(), `${sha(id).slice(0, 24)}.json`);
 };
+
+/** Drops snapshots of calls that never finished (denied, interrupted) once they are a day old. */
+function sweep() {
+  const dir = snapshotDir();
+  for (const f of readdirSync(dir)) {
+    try {
+      if (Date.now() - statSync(join(dir, f)).mtimeMs > SNAPSHOT_TTL_MS) unlinkSync(join(dir, f));
+    } catch {}
+  }
+}
 
 function main(input) {
   const tool = input.tool_name;
@@ -190,40 +305,54 @@ function main(input) {
   // The project dir is authoritative (a subagent's cwd may be /tmp or a worktree); the cwd's own root is checked too.
   const project = process.env.CLAUDE_PROJECT_DIR ? resolve(process.env.CLAUDE_PROJECT_DIR) : findRoot(cwd) ?? resolve(cwd);
   const who = agent ? `agent "${agent}"` : 'the main session';
+  const roots = [...new Set([project, findRoot(cwd)].filter(Boolean).map(real))];
+  const rawSeat = readJson(join(project, SEAT), {});
+  const seatAgent = rawSeat?.holder === 'agent' && typeof rawSeat.agent === 'string' && rawSeat.agent ? rawSeat.agent : null;
+  const operator = Boolean(agent && agent === seatAgent);
 
   // After a Bash call: did it change a human-only file, by whatever route?
   if (input.hook_event_name === 'PostToolUse' || input.hook_event_name === 'PostToolUseFailure') {
     if (tool !== 'Bash') return;
     const file = snapshotFile(project, input);
     const before = readJson(file, null);
-    if (!before) return; // the call was blocked before it ran, or its snapshot is gone
+    if (!before?.roots) {
+      block(`the before-snapshot of that command (run by ${who}) is missing, so the hook cannot tell what it changed. Stop and tell the human.`);
+    }
     unlinkSync(file);
-    const now = snapshot(project);
-    const changed = [...new Set([...Object.keys(before), ...Object.keys(now)])].filter((k) => before[k] !== now[k]).sort();
+    const changed = [];
+    for (const [root, then] of Object.entries(before.roots)) {
+      const now = snapshot(root);
+      for (const rel of new Set([...Object.keys(then), ...Object.keys(now)])) {
+        if (then[rel] === now[rel]) continue;
+        if (operator && GUARD_WRITTEN.includes(rel)) continue; // the seat agent's approve command writes these
+        // A tracked file now as committed came in through a commit (a pull, a merge), which CI checks.
+        const committed = rel.startsWith('.git/') ? null : atHead(root, rel);
+        if (committed !== null && now[rel] === committed) continue;
+        changed.push(root === roots[0] ? rel : join(root, rel));
+      }
+    }
     if (changed.length) {
       block(
-        `that command (run by ${who}) changed ${changed.join(', ')}. These decide roles or run in the human's terminal; only the human changes them. ` +
+        `that command (run by ${who}), or something running at the same time, changed ${changed.sort().join(', ')}. ` +
+          "These decide roles, record approvals or run in the human's terminal; only the human (or the approve command) changes them. " +
           'Stop and tell the human what changed (if they were editing those files by hand just now, it may be their change).',
       );
     }
     return;
   }
 
-  const roots = [...new Set([project, findRoot(cwd)].filter(Boolean).map(real))];
   // Every root above a path, nearest first: each folder holding the config, and the project. A path is checked
   // against all of them, so a decoy config planted inside .claude/ or .github/ changes nothing. The one exception is a
-  // worktree at <root>/.claude/worktrees/<name>: inside it, its own root speaks, not the repo it sits in.
+  // worktree at <root>/.claude/worktrees/<name>: inside it, its own root speaks, not the repo it sits in. The chain
+  // starts at the path itself, so a worktree root is '' in its own repo, not `.claude/worktrees/<name>` in the outer.
   const rootsFor = (abs) => {
     const chain = [];
-    for (let d = dirname(real(abs)); ; d = dirname(d)) {
+    for (let d = real(abs); ; d = dirname(d)) {
       if (existsSync(join(d, CONFIG)) || roots.includes(d)) chain.push(d);
       if (dirname(d) === d) break;
     }
     return chain.filter((r, i) => !chain.slice(0, i).some((inner) => WORKTREE_ROOT.test(relative(r, inner).split(sep).join('/'))));
   };
-  const rawSeat = readJson(join(project, SEAT), {});
-  const seatAgent = rawSeat?.holder === 'agent' && typeof rawSeat.agent === 'string' && rawSeat.agent ? rawSeat.agent : null;
-  const operator = Boolean(agent && agent === seatAgent);
   const config = readJson(join(project, CONFIG), {});
   const waivers = posix.normalize(String(config?.paths?.waivers ?? 'tests/waivers.json').replace(/\\/g, '/'));
 
@@ -254,9 +383,14 @@ function main(input) {
   };
 
   if (tool === 'Bash') {
+    // Taken first, so a PostToolUse that fires even for a blocked call finds it; one never picked up is swept later.
+    sweep();
+    writeFileSync(snapshotFile(project, input), JSON.stringify({ roots: Object.fromEntries(roots.map((r) => [r, snapshot(r)])) }));
+
     // A path into a nested worktree is that worktree's own file, not .claude/: resolve it on disk (symlinks too) and
     // keep it in the text only when it really lands somewhere protected.
     const command = String(args.command ?? '')
+      .replace(DATA_HEREDOC, '$1$3$4')
       .replace(/\/(?:\.?\/)+/g, '/')
       .replace(IN_WORKTREE, (tok) => {
         const abs = isAbsolute(tok) ? tok : resolve(cwd, tok);
@@ -264,14 +398,18 @@ function main(input) {
         const inWorktree = Boolean(near) && !roots.includes(near);
         return inWorktree && !forbiddenAbs(abs) ? 'worktree-path' : tok;
       });
-    // Text that only searches or describes: one quoted commit message with nothing to expand, or one grep/rg/git-log
-    // call piped only into read-only filters. Anything that can run text as a command keeps the full check: a shell,
-    // a package runner, $(...), process substitution, $'...', a backslash, or the grep/git options that run a program.
+    // Text that only searches or describes: the plain message arguments of a leading `git commit` or `gh pr|issue`
+    // (in its first segment only),
+    // or one grep/rg/git-log call piped only into read-only filters. Anything that can run text as a command keeps
+    // the full approval check: a shell, a package runner, $(...), process substitution, $'...', a backslash, or the
+    // grep/git options that run a program.
     const runsText =
       /\b(?:sh|bash|zsh|dash|eval|xargs|source|exec|node|nodejs|python3?|perl|env|npm|npx|yarn|pnpm|bun|bunx|deno)\b|\$\(|`|[<>]\(|\$'|\\|--pre\b|\s-O|--open-files-in-pager|--ext-diff|--textconv/.test(
         command,
       );
-    const message = runsText ? command : command.replace(/^(\s*git\s+commit\b(?:\s+-[\w-]+)*?\s+-m\s*)(?:'[^']*'|"[^"$`\\]*")/, "$1''");
+    const head = firstSegmentEnd(command);
+    // $'...' quotes by other rules (`\'` escapes), so a command using it is read whole.
+    const message = /^\s*(?:git\s+commit|gh\s+(?:pr|issue|release))\b/.test(command) && !command.includes("$'") ? command.slice(0, head).replace(MESSAGE_ARG, "$1''") + command.slice(head) : command;
     const [first, ...filters] = command.split('|');
     const searching =
       !runsText &&
@@ -281,6 +419,7 @@ function main(input) {
     // From here on the command is read as the shell runs it: quotes and backslashes dropped, braces expanded.
     const variants = expand(unquote(message));
     if (!variants) block(`${who} ran a command with more than ${MAX_EXPANSIONS} brace expansions; spell the paths out`);
+    if (!variants.length) block(`${who} ran a command the hook could not read; refusing it to stay safe`);
 
     // Approval: the approve-acceptance word, the configured approve command (any package runner, any flags), or any
     // verify-guard call that is not plainly `check`.
@@ -313,7 +452,7 @@ function main(input) {
     }
 
     // Writes, one command segment at a time, so `cd "$REPO" && node .claude/atdd/scripts/stories.mjs board` is fine.
-    const own = agent ? new RegExp(`\\.claude/agent-memory/${escape(agent)}/(?!\\S*\\.\\.)\\S*`, 'g') : null;
+    const own = agent ? new RegExp(`\\.claude/agent-memory/${escape(agent)}(?=/|\\s|$)(?:/(?!\\S*\\.\\.)\\S*)?`, 'g') : null;
     const sensitive = operator
       ? (text) => ROLE_TEXT.test(text)
       : (text) => ROLE_TEXT.test(text) || /\.claude\b|agent-memory/.test(text) || text.includes(waivers) || text.includes(basename(waivers));
@@ -332,12 +471,14 @@ function main(input) {
         // Path words (not the command itself) are rewritten as the repo path they land on, `..` and symlinks resolved,
         // so `.claude/skills/../agents/x` and a link inside an agent's memory both read as what they really reach.
         const lead = raw.search(/\S/);
-        const segment = raw.replace(/[^\s=<>;&|()]+/g, (tok, at) => {
+        let segment = raw.replace(/[^\s=<>;&|()]+/g, (tok, at) => {
           if (at === lead || /^(?:-|~|\d+$)/.test(tok) || tok.includes('$') || /^\w+:\/\//.test(tok)) return tok;
           if (!tok.includes('/') && tok !== '..' && tok !== '.' && here === cwd) return tok;
           const rel = relsOf(resolve(here, tok))[0];
           return rel === undefined ? tok : rel || '.';
         });
+        // `git worktree add|remove|move` names the worktree folder itself, which is not .claude/ content.
+        if (gitSub(segment)?.sub === 'worktree') segment = segment.replace(/(^|\s)\.claude\/worktrees\/[^/\s]+\/?(?=\s|$)/g, '$1worktree-path');
         const leading = basename(leadingWords(segment)[0] ?? '');
         // An agent's own memory is its to write, unless the segment makes a link there.
         const rest = own && !operator && leading !== 'ln' ? segment.replace(own, '') : segment;
@@ -351,7 +492,6 @@ function main(input) {
         if (cd) here = resolve(here, cd[1]);
       }
     }
-    writeFileSync(snapshotFile(project, input), JSON.stringify(snapshot(project)));
     return;
   }
 

@@ -33,3 +33,11 @@ it('the seat hook, verify-commits and roles.yaml name the same role paths', () =
     assert.ok(named(short) || named(p), `roles.yaml human_only does not name ${p}`);
   }
 });
+
+it('doctor and the guard know the same test runner config files', () => {
+  const pattern = (rel) => text(rel).match(/const RUNNER_CONFIG = (\/.*\/);/)[1];
+  assert.equal(pattern('bin/atdd-crew.mjs'), pattern('template/.claude/atdd/scripts/verify-guard.mjs'));
+  const re = new RegExp(pattern('bin/atdd-crew.mjs').slice(1, -1));
+  for (const f of ['vitest.config.ts', 'jest.config.json', 'vitest.workspace.ts', 'karma.conf.js', '.mocharc.yml', 'playwright.config.mjs']) assert.ok(re.test(f), f);
+  assert.ok(!re.test('src/vitest.config.ts.bak'));
+});

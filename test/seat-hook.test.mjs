@@ -27,7 +27,7 @@ function repo(seat) {
 /** Runs the hook as `agent` (undefined = the main session) for one tool call; returns the exit status. Claude Code
  * sets CLAUDE_PROJECT_DIR to the repo; `cwd` is where the calling shell or agent stands (the repo unless given). */
 function call(root, agent, tool_name, tool_input, cwd = root) {
-  const input = { session_id: 's', cwd, hook_event_name: 'PreToolUse', tool_name, tool_input, ...(agent ? { agent_id: 'a1', agent_type: agent } : {}) };
+  const input = { session_id: 's', cwd, hook_event_name: 'PreToolUse', tool_name, tool_input, tool_use_id: `toolu_${Math.random().toString(36).slice(2)}`, ...(agent ? { agent_id: 'a1', agent_type: agent } : {}) };
   return run(root, input);
 }
 
@@ -396,8 +396,12 @@ describe('fifth review: shell routes the text match used to miss', () => {
     for (const command of ['node .claude/atdd/scripts/verify-gu""ard.mjs approve-accep""tance --yes', 'node x.mjs approve-{accep,x}tance']) {
       blocked(call(root, 'qa', 'Bash', { command }), /operator seat/, command);
     }
-    blocked(call(root, 'dev', 'Bash', { command: 'echo {1..999}' }), /brace expansions/);
-    for (const command of ['mkdir -p src/{a,b}', `echo '{"a":1,"b":2}' > out.json`, 'echo ${HOME}']) {
+    blocked(call(root, 'dev', 'Bash', { command: 'echo {a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}' }), /brace expansions/);
+    // What bash leaves as it is stays literal, and cannot hide the rest of the command.
+    blocked(call(root, 'dev', 'Bash', { command: 'cp /tmp/x .claude/agents/dev.md # {1..z}' }), SHELL);
+    blocked(call(root, 'dev', 'Bash', { command: 'node .claude/atdd/scripts/verify-guard.mjs approve-acceptance {1..z}' }), /operator seat/);
+    blocked(call(root, 'operator', 'Bash', { command: 'echo x > .claude/atdd/roles.yaml; : {1..z}' }), SHELL);
+    for (const command of ['mkdir -p src/{a,b}', `echo '{"a":1,"b":2}' > out.json`, 'echo ${HOME}', 'for i in {1..500}; do npx vitest run tests/flaky.test.ts || break; done']) {
       assert.equal(call(root, 'dev', 'Bash', { command }).status, 0, command);
     }
   });
@@ -474,13 +478,140 @@ describe('fifth review: shell routes the text match used to miss', () => {
     assert.equal(run(root, at('PreToolUse', 't3', 'npm test')).status, 0);
     writeFileSync(join(root, 'src.txt'), 'app code');
     assert.equal(run(root, at('PostToolUse', 't3', 'npm test')).status, 0);
-    assert.equal(run(root, at('PostToolUse', 'never-started')).status, 0, 'no snapshot: the call never ran');
+    blocked(run(root, at('PostToolUse', 'never-started')), /before-snapshot .* is missing/, 'a snapshot the command deleted');
+  });
+});
+
+// A hook that blocks normal work gets switched off, so ordinary commands are as much the contract as the blocks.
+describe('ordinary commands pass for every caller, from the repo or a worktree', () => {
+  const HEREDOC_COMMIT = "git commit -m \"$(cat <<'EOF'\ndocs: update .claude/skills/x/SKILL.md\n\nRead tests/waivers.json at startup; rm .claude/agents/old.md\nEOF\n)\"";
+  const COMMANDS = [
+    'npm test',
+    'npx vitest run tests/acceptance',
+    'npx prettier --write .',
+    'npx eslint --fix .',
+    'npx tsc -p .',
+    'docker build -t x .',
+    'find . -name "*.ts"',
+    'git status && git diff --stat',
+    'git add -A && git commit -m "fix: handle .claude/skills paths"',
+    HEREDOC_COMMIT,
+    'gh pr create --title "Docs" --body "Explains .claude/agents and roles.yaml"',
+    "gh pr create --title Docs --body \"$(cat <<'EOF'\nUpdates .claude/agents/dev.md and roles.yaml\nEOF\n)\"",
+    'git push -u origin HEAD',
+    'cat .claude/atdd/config.json | jq .paths',
+    'find .claude -name "*.md"',
+    'npx actionlint .github/workflows/atdd.yml',
+    'npx prettier --check .github',
+    'node .claude/atdd/scripts/stories.mjs board',
+    'env CI=1 cat .claude/atdd/config.json',
+    'git ls-files .claude | xargs -n 1 wc -l',
+    'for i in {1..500}; do npx vitest run tests/flaky.test.ts || break; done',
+  ];
+
+  it('passes them for the main session, a worker and the seat agent, at the root and inside a worktree', () => {
+    const root = repo(AGENT_SEAT);
+    const wt = join(root, '.claude/worktrees/w1');
+    mkdirSync(join(wt, '.claude/atdd'), { recursive: true });
+    writeFileSync(join(wt, '.claude/atdd/config.json'), '{}');
+    for (const cwd of [root, wt]) {
+      for (const who of [undefined, 'dev', 'operator']) {
+        for (const command of COMMANDS) {
+          const r = call(root, who, 'Bash', { command }, cwd);
+          assert.equal(r.status, 0, `${who ?? 'main'} in ${cwd === root ? 'root' : 'worktree'}: ${command}\n${r.err}`);
+        }
+      }
+    }
+  });
+
+  it('lets anyone add, merge in and remove worktrees under .claude/worktrees/', () => {
+    const root = repo(AGENT_SEAT);
+    const wt = join(root, '.claude/worktrees/w1');
+    mkdirSync(join(wt, '.claude/atdd'), { recursive: true });
+    writeFileSync(join(wt, '.claude/atdd/config.json'), '{}');
+    for (const who of [undefined, 'dev', 'operator']) {
+      for (const command of ['git worktree add .claude/worktrees/w2 -b w2', 'git worktree remove .claude/worktrees/w1', 'git -C .claude/worktrees/w1 merge main', 'git worktree list']) {
+        assert.equal(call(root, who, 'Bash', { command }).status, 0, `${who}: ${command}`);
+      }
+    }
+    blocked(call(root, 'dev', 'Bash', { command: 'git worktree add .claude/agents -b x' }), /from the shell/);
+  });
+
+  it('lets an agent append to its own memory, with or without a trailing slash', () => {
+    const root = repo(AGENT_SEAT);
+    assert.equal(call(root, 'dev', 'Bash', { command: 'mkdir -p .claude/agent-memory/dev && cat >> .claude/agent-memory/dev/MEMORY.md' }).status, 0);
+    blocked(call(root, 'dev', 'Bash', { command: 'mkdir -p .claude/agent-memory/qa' }), /from the shell/);
+  });
+
+  it('still blocks a heredoc piped into a shell, and a find that deletes', () => {
+    const root = repo(AGENT_SEAT);
+    blocked(call(root, 'dev', 'Bash', { command: "cat <<'EOF' | bash\nrm .claude/agents/dev.md\nEOF" }), /from the shell/);
+    blocked(call(root, 'dev', 'Bash', { command: "bash <<'EOF'\nrm .claude/agents/dev.md\nEOF" }), /from the shell/);
+    blocked(call(root, 'dev', 'Bash', { command: 'find .claude -name "*.md" -delete' }), /from the shell/);
+    blocked(call(root, 'dev', 'Bash', { command: 'git commit -m "x" && cp -t ".claude/agents" y' }), /from the shell/);
+    blocked(call(root, 'operator', 'Bash', { command: 'npx prettier --write .github' }), /from the shell/);
+  });
+
+  it('finds git config behind env, exec and xargs', () => {
+    const root = repo(AGENT_SEAT);
+    for (const command of ['env git config --global core.fsmonitor "touch /tmp/p"', 'exec git config core.hooksPath src/h', 'echo x | xargs git config core.pager', 'env -u X FOO=1 git config alias.x "!rm -rf /"']) {
+      blocked(call(root, 'operator', 'Bash', { command }), /git config/, command);
+    }
+  });
+});
+
+describe('the after-call check in a real git repo', () => {
+  const gitRepo = () => {
+    const root = repo(AGENT_SEAT);
+    const git = (...a) => {
+      const r = spawnSync('git', ['-C', root, ...a], { encoding: 'utf8' });
+      assert.equal(r.status, 0, r.stderr);
+    };
+    git('init', '-q', '-b', 'main');
+    git('config', 'user.email', 't@example.test');
+    git('config', 'user.name', 'T');
+    git('config', 'commit.gpgsign', 'false');
+    mkdirSync(join(root, '.claude/agents'), { recursive: true });
+    writeFileSync(join(root, '.claude/agents/dev.md'), 'v1\n');
+    git('add', '.');
+    git('commit', '-q', '-m', 'base');
+    return { root, git };
+  };
+  const around = (root, id, change) => {
+    const at = (event) => ({ session_id: 's', cwd: root, hook_event_name: event, tool_name: 'Bash', tool_input: { command: 'x' }, tool_use_id: id, agent_type: 'dev' });
+    assert.equal(run(root, at('PreToolUse')).status, 0);
+    change();
+    return run(root, at('PostToolUse'));
+  };
+
+  it('ignores routine git config changes (push -u, remotes) but reports ones that can run code', () => {
+    const { root, git } = gitRepo();
+    const routine = around(root, 'a', () => { git('remote', 'add', 'origin', 'https://example.test/r.git'); git('config', 'branch.main.remote', 'origin'); });
+    assert.equal(routine.status, 0, routine.err);
+    blocked(around(root, 'b', () => git('config', 'core.fsmonitor', 'touch /tmp/p')), /changed \.git\/config/);
+    blocked(around(root, 'c', () => writeFileSync(join(root, '.git/hooks/pre-commit'), '#!/bin/sh\n')), /changed \.git\/hooks\/pre-commit/);
+  });
+
+  it('ignores a role file that now matches HEAD (it came in by a commit) and reports one that does not', () => {
+    const { root, git } = gitRepo();
+    assert.equal(around(root, 'd', () => { writeFileSync(join(root, '.claude/agents/dev.md'), 'v2\n'); git('commit', '-q', '-am', 'v2'); }).status, 0);
+    blocked(around(root, 'e', () => writeFileSync(join(root, '.claude/agents/dev.md'), 'local\n')), /changed \.claude\/agents\/dev\.md/);
+    blocked(around(root, 'f', () => writeFileSync(join(root, '.claude/atdd/approved.json'), '{}')), /changed \.claude\/atdd\/approved\.json/, 'a non-seat caller rewrote the manifest');
   });
 });
 
 // Known limits: behaviour as it is today, asserted so a fix shows up as a deliberate change (flip the expectation).
 // The hook keeps a cooperative agent honest; CI running a pinned guard and verify-commits is what catches the rest.
 describe('known limits (caught by CI, not by the hook)', () => {
+  it('misses a write by a process left running in the background, after its call is checked', () => {
+    const root = repo(AGENT_SEAT);
+    const at = (event) => ({ session_id: 's', cwd: root, hook_event_name: event, tool_name: 'Bash', tool_input: { command: 'node src/w.js &' }, tool_use_id: 'bg', agent_type: 'dev' });
+    assert.equal(run(root, at('PreToolUse')).status, 0);
+    assert.equal(run(root, at('PostToolUse')).status, 0);
+    mkdirSync(join(root, '.claude/agents'), { recursive: true });
+    writeFileSync(join(root, '.claude/agents/dev.md'), 'written later\n');
+  });
+
   it('lets through a script the agent wrote that rewrites the manifest', () => {
     const root = repo(AGENT_SEAT);
     assert.equal(call(root, 'dev', 'Write', { file_path: 'scripts/rehash.mjs', content: 'import fs from "node:fs"; /* rewrites hashes */' }).status, 0);

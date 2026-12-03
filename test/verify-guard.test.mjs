@@ -220,6 +220,7 @@ describe('scan of tests/ for skipped, focused and raised tests', () => {
       ['it("w", fn, 6e5);', /above the project default/],
       ['this.timeout(0);', /turns the timeout off/],
       ['testTimeout: 0,', /turns the timeout off/],
+      ['test.setTimeout(120_000);', /above the project default/],
       ['jest.setTimeout(Infinity);', /above the project default/],
       ['vi.setConfig({ testTimeout: Number.MAX_SAFE_INTEGER });', /above the project default/],
       ["it['skip']('x', () => {});", /skip\/only\/todo\/fixme/],
@@ -235,7 +236,7 @@ describe('scan of tests/ for skipped, focused and raised tests', () => {
 
   it('accepts timeouts equal to the default and small waits', () => {
     const root = fixtureRoot();
-    write(root, 'tests/repo/a.test.ts', 'it("ok", () => {}, 60_000);\nawait new Promise((r) => setTimeout(r, 100));\nsetTimeout(flush, 0);\n');
+    write(root, 'tests/repo/a.test.ts', 'it("ok", () => {}, 60_000);\nawait new Promise((r) => setTimeout(r, 100));\nsetTimeout(flush, 0);\nconst signal = AbortSignal.timeout(90_000);\nawait http.get(url, { timeout: 0 });\n');
     const r = guard(root, 'check');
     assert.equal(r.status, 0, r.out);
   });
@@ -750,12 +751,16 @@ describe('check --strict (CI)', () => {
     const root = fixtureRoot(null);
     write(root, '.claude/atdd/config.json', '{}');
     assert.equal(guard(root, 'approve-acceptance').status, 0);
+    write(root, 'jest.config.json', '{}\n');
+    assert.match(guard(root, 'check', '--strict').out, /jest\.config\.json: test runner config not in paths\.frozen/);
+    write(root, '.claude/atdd/config.json', JSON.stringify({ paths: { frozen: ['jest.config.json'] } }));
+    assert.equal(guard(root, 'approve-acceptance', '--yes').status, 0);
     write(root, 'vitest.config.js', "export default { test: { exclude: ['tests/acceptance/**'] } };\n");
     const r = guard(root, 'check', '--strict');
     assert.equal(r.status, 1);
     assert.match(r.out, /vitest\.config\.js: test runner config not in paths\.frozen/);
     assert.equal(guard(root, 'check').status, 0, 'a local check only warns through doctor');
-    write(root, '.claude/atdd/config.json', JSON.stringify({ paths: { frozen: ['vitest.config.js'] } }));
+    write(root, '.claude/atdd/config.json', JSON.stringify({ paths: { frozen: ['jest.config.json', 'vitest.config.js'] } }));
     assert.equal(guard(root, 'approve-acceptance', '--yes').status, 0);
     assert.equal(guard(root, 'check', '--strict').status, 0, 'frozen and approved');
   });

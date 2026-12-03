@@ -190,7 +190,8 @@ assignments:
           (atdd/scripts/**), .claude/settings.json, .claude/settings.local.json, config.json (it decides what CI protects and runs), .github/workflows/** (a
           workflow could fake the trust check)
         - change git's local hooks or config (.git/config, .git/hooks/, .git/info/, `git config` writes): they run
-          code in the human's terminal, and git never commits them, so CI cannot see them
+          code in the human's terminal, and git never commits them, so CI cannot see them. Tracked hooks (.husky/,
+          lefthook.yml) are covered once the human adds them to paths.frozen
         # all blocked by the seat hook; CI's verify-commits requires a human signature for all but git's local files
       record: 'under `## Implementation notes` as "approved by <agent> (operator)"'
       escalate_to: human   # anything in human_only, or no basis in memory/docs

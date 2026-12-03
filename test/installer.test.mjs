@@ -224,6 +224,9 @@ describe('doctor', () => {
     assert.equal(r.status, 0, r.out);
     assert.match(r.out, /warning: \.claude\/atdd\/allowed_signers: missing/);
     assert.match(r.out, /warning: vitest\.config\.ts: the test runner config is not in paths\.frozen/);
+    assert.doesNotMatch(r.out, /git hooks the human's terminal runs/);
+    put(d, '.husky/pre-commit', 'npm test\n');
+    assert.match(cli('doctor', d).out, /warning: \.husky: git hooks the human's terminal runs, not in paths\.frozen/);
     put(d, '.claude/atdd/allowed_signers', 'me@example.test ssh-ed25519 AAAA\n');
     put(d, '.claude/atdd/operator-seat.json', '{"holder":"agent","agent":"operator"}');
     r = cli('doctor', d);

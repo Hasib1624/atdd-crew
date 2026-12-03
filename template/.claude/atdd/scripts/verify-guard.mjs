@@ -52,14 +52,17 @@ const N = '(\\d[\\d_]*(?:\\.\\d+)?(?:[eE]\\+?\\d+)?|Infinity|Number\\.(?:MAX_SAF
 const toNumber = (n) => (n.startsWith('Number.') ? Infinity : Number(n.replace(/_/g, '')));
 // [pattern, whether 0 means "no timeout at all"] (it does for a test's timeout, not for setTimeout(fn, 0)).
 const TIMEOUT_PATTERNS = [
-  [new RegExp(`\\b(?:testTimeout|hookTimeout|timeout)\\s*:\\s*${N}`), true], // testTimeout: N, { timeout: N }
-  [new RegExp(`(?:\\b|\\.)(?:timeout|setTimeout)\\(\\s*${N}\\s*\\)`), true], // this.timeout(N), jest.setTimeout(N)
+  [new RegExp(`\\b(?:testTimeout|hookTimeout)\\s*:\\s*${N}`), true], // testTimeout: N (0 turns it off)
+  [new RegExp(`\\btimeout\\s*:\\s*${N}`), false], // { timeout: N } (0 is also an HTTP client's "no timeout")
+  [new RegExp(`\\b(?:this|jest|vi|test)\\.(?:timeout|setTimeout)\\(\\s*${N}\\s*\\)`), true], // this.timeout(N), jest.setTimeout(N)
   [new RegExp(`\\bsetTimeout\\(.*,\\s*${N}\\s*\\)`), false], // setTimeout(fn, N)
   [new RegExp(`^\\s*\\}\\s*,\\s*${N}\\s*\\)\\s*;?\\s*$`), true], // multi-line it(name, fn, N)
   [new RegExp(`\\b(?:it|test)(?:\\.\\w+)*\\(.*,\\s*${N}\\s*\\)\\s*;?\\s*$`), true], // one-line it(name, fn, N)
 ];
 // Test runner config files at the repo root: one can drop the acceptance tests from the run, so CI wants them frozen.
-const RUNNER_CONFIG = /^(?:vitest|jest|playwright|cypress|vite|mocha|ava)\.config\.[cm]?[jt]s$|^\.mocharc(?:\.[cm]?[jt]s|\.json|\.ya?ml)?$/;
+// Kept in step with doctor's copy in bin/atdd-crew.mjs by a test. A runner's settings inside package.json are frozen
+// apart (RUNNER_KEYS).
+const RUNNER_CONFIG = /^(?:(?:vitest|jest|playwright|cypress|vite|mocha|ava)\.(?:config|workspace)|karma\.conf)\.(?:[cm]?[jt]s|json)$|^\.mocharc(?:\.[cm]?[jt]s|\.json|\.ya?ml)?$/;
 
 const DEFAULTS = {
   paths: { acceptanceTests: 'tests/acceptance', dsl: 'tests/acceptance/dsl', drivers: '', oracle: [], frozen: [], waivers: 'tests/waivers.json' },

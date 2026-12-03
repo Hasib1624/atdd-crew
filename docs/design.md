@@ -146,11 +146,16 @@ Edit and Write it resolves the real path, symlinks included. For Bash it reads t
 and backslashes dropped, braces expanded, each segment on its own, path words resolved (`..`, symlinks, a literal
 `cd`). A segment naming a protected path passes only when its leading command just reads (`cat`, `grep`, `git log`,
 a script file run by `node`) and uses none of that command's writing flags (`sed -i`, `sort -o`, `--output`); any
-other command counts as a write. After each Bash call (PostToolUse and PostToolUseFailure) the same script compares
+other command counts as a write. Commit and PR message arguments with nothing to expand, and quoted heredocs fed to
+`cat`, are text. A worktree folder named by `git worktree` is not `.claude/` content. After each Bash call (PostToolUse and PostToolUseFailure) the same script compares
 the role files and git's local files with a snapshot taken before the call, and reports any change, by whatever route,
-to the agent. It reports and does not restore: the human may be editing those files by hand at the same moment.
+to the agent. The snapshot also holds `approved.json` and `approvals.log` (changes by the seat agent are its approve
+command), and only the risky sections of `.git/config`. A tracked file that now matches HEAD came in by a commit and is
+not reported; a missing snapshot is. It reports and does not restore: the human may be editing those files by hand at
+the same moment. A background process that writes after its call is checked is not seen. Snapshots live in a
+per-user temp folder and are swept after a day.
 
-The hook is a seatbelt, not a sandbox: Bash is read as text, and only the role files are checked by effect. The trust anchor is CI (`.github/workflows/atdd-trust.yml`,
+The hook is a seatbelt, not a sandbox: Bash is read as text, and only the role and approval files are checked by effect, for foreground commands. The trust anchor is CI (`.github/workflows/atdd-trust.yml`,
 pinned to an atdd-crew commit). Its one job, `atdd-trust`, has one trigger, `pull_request_target` (the base branch's
 workflow), so no other event reports it as skipped; it checks out the PR and runs only the pinned package from outside
 it: `check --strict` (a missing manifest or config fails) and
