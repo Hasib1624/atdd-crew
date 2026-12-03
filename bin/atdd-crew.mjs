@@ -57,9 +57,10 @@ function targetDir(arg) {
 /** Adds the deny rules, the seat hook and the PreCompact hook to a settings object without duplicating or dropping anything. */
 function mergeSettings(settings) {
   const out = { ...settings };
-  const deny = [`Edit(${MANIFEST})`, `Write(${MANIFEST})`];
+  // Edit rules cover every file-editing tool; Claude Code warns on a Write(path) rule, so an older install's one is dropped.
+  const deny = [`Edit(${MANIFEST})`];
   out.permissions = { ...out.permissions };
-  const have = Array.isArray(out.permissions.deny) ? out.permissions.deny : [];
+  const have = (Array.isArray(out.permissions.deny) ? out.permissions.deny : []).filter((d) => d !== `Write(${MANIFEST})`);
   out.permissions.deny = [...have, ...deny.filter((d) => !have.includes(d))];
   out.hooks = { ...out.hooks };
   // Drop an older seat hook entry (e.g. without `|| exit 2`) so only the current one is installed.

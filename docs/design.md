@@ -167,8 +167,8 @@ node bin/atdd-crew.mjs verify-commits [target-dir] (--base <ref> [--head <ref>] 
   are left alone and listed as skipped, unless `--force`, which keeps the old file as `<file>.orig`. `config.json`,
   `operator-seat.json`, `docs/stories/README.md` and `.claude/agent-memory/**` are never overwritten, even with `--force`. Merges into `<target>/.claude/settings.json`
   (creates it if missing, preserves everything else, no duplicates on re-run):
-  `permissions.deny` gets `Edit(.claude/atdd/approved.json)` and
-  `Write(.claude/atdd/approved.json)`; `hooks.PreToolUse` gets the seat hook, and `hooks.PostToolUse` and `hooks.PostToolUseFailure` get it for Bash; `hooks.PreCompact` gets the keep/drop
+  `permissions.deny` gets `Edit(.claude/atdd/approved.json)` (which covers every file-editing tool; an older
+  `Write(...)` entry is removed); `hooks.PreToolUse` gets the seat hook, and `hooks.PostToolUse` and `hooks.PostToolUseFailure` get it for Bash; `hooks.PreCompact` gets the keep/drop
   echo hook from the source. Prints next steps (edit config, wire pending exclusion,
   write a first story, run `/acceptance-tdd-batch <id>`).
 - `doctor`: checks config parses, configured paths exist, commands are set, seat file

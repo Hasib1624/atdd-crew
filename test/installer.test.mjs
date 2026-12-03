@@ -33,7 +33,7 @@ describe('init', () => {
     assert.equal(r.status, 0, r.out);
     for (const f of ['.claude/atdd/config.json', '.claude/atdd/scripts/verify-guard.mjs', '.claude/atdd/scripts/stories.mjs']) assert.ok(existsSync(join(d, f)), f);
     const s = settings(d);
-    assert.deepEqual(s.permissions.deny, ['Edit(.claude/atdd/approved.json)', 'Write(.claude/atdd/approved.json)']);
+    assert.deepEqual(s.permissions.deny, ['Edit(.claude/atdd/approved.json)']);
     assert.ok(existsSync(join(d, '.claude/atdd/scripts/seat-hook.mjs')));
     assert.equal(s.hooks.PreToolUse.length, 1);
     assert.equal(s.hooks.PreToolUse[0].matcher, 'Bash|Edit|Write|MultiEdit|NotebookEdit');
@@ -167,14 +167,14 @@ describe('init', () => {
     const d = target();
     put(d, '.claude/settings.json', JSON.stringify({
       model: 'sonnet',
-      permissions: { allow: ['Bash(ls)'], deny: ['Read(.env)'] },
+      permissions: { allow: ['Bash(ls)'], deny: ['Read(.env)', 'Write(.claude/atdd/approved.json)'] },
       hooks: { PreCompact: [{ hooks: [{ type: 'command', command: 'echo mine' }] }], PreToolUse: [{ matcher: 'Read', hooks: [] }], Stop: [{ hooks: [] }] },
     }));
     assert.equal(cli('init', d).status, 0);
     const s = settings(d);
     assert.equal(s.model, 'sonnet');
     assert.deepEqual(s.permissions.allow, ['Bash(ls)']);
-    assert.deepEqual(s.permissions.deny, ['Read(.env)', 'Edit(.claude/atdd/approved.json)', 'Write(.claude/atdd/approved.json)']);
+    assert.deepEqual(s.permissions.deny, ['Read(.env)', 'Edit(.claude/atdd/approved.json)']);
     assert.equal(s.hooks.PreToolUse.length, 2);
     assert.equal(s.hooks.PreToolUse[0].matcher, 'Read');
     assert.equal(s.hooks.PreCompact.length, 2);
