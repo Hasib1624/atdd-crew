@@ -34,7 +34,7 @@ Or from a clone:
 node /path/to/atdd-crew/bin/atdd-crew.mjs init /path/to/your-repo
 ```
 
-`init` copies the files, never overwrites a file you already have (use `--force` to replace the kit files; `config.json`, `operator-seat.json` and the operator agent's memory are never replaced), and merges two entries into `.claude/settings.json`: a deny rule so no agent edits the approval manifest, and a compaction hook. `--dry-run` shows what it would do.
+`init` copies the files, never overwrites a file you already have (use `--force` to replace the kit files; `config.json`, `operator-seat.json` and the operator agent's memory are never replaced), and merges three entries into `.claude/settings.json`: a deny rule so no agent edits the approval manifest, the seat hook (below), and a compaction hook. `--dry-run` shows what it would do.
 
 ## Set up
 
@@ -57,7 +57,11 @@ node /path/to/atdd-crew/bin/atdd-crew.mjs init /path/to/your-repo
 
 ## Let an agent hold the operator seat
 
-By default every gate and approval comes to you. To run unattended, set `.claude/atdd/operator-seat.json` to `{"holder": "agent", "agent": "operator"}`. The `operator` agent then approves tests and answers questions from its memory (`.claude/agent-memory/operator/`), and escalates anything it has no basis for. Push, merge into main, delete, publish and spend always stay with the human. Correct it when it gets something wrong; it records your correction.
+By default every gate and approval comes to you, and you approve by running the `approve` command in your own terminal. To run unattended, set `.claude/atdd/operator-seat.json` to `{"holder": "agent", "agent": "operator"}`. The `operator` agent then approves tests (running the `approve` command itself) and answers questions from its memory (`.claude/agent-memory/operator/`), and escalates anything it has no basis for. Push, merge into main, delete, publish and spend always stay with the human. Correct it when it gets something wrong; it records your correction.
+
+The seat is enforced, not just described. `.claude/atdd/scripts/seat-hook.mjs` runs before every Bash, Edit and Write call and checks which agent is calling: only the agent named in the seat file can run the `approve` command, so when you set the seat back to `"human"` that agent loses approval at once. No agent, and not the main session either, can edit `.claude/atdd/**` (seat, config, manifest, scripts), `.claude/settings*.json` or the waivers file; edit those by hand. Each agent writes only its own memory. The hook reads shell commands as text, so a deliberately disguised command could slip past; the guard's `check` (which also hashes config.json and the waivers file) is the backstop, so run it in CI.
+
+Upgrading from an earlier version: the approval manifest moved from `<acceptanceTests>/.approved.json` to `.claude/atdd/approved.json`. Run the `approve` command once from your terminal to create it, then delete the old file.
 
 ## Customise
 

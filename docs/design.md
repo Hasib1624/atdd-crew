@@ -126,7 +126,10 @@ approval.
 
 `operator-seat.json` default `{"holder": "human", "agent": "operator"}`. With
 `"holder": "agent"`, the `operator` agent takes every gate and question, as `roles.yaml`
-describes; approval without a terminal needs `ATDD_ROLE=orchestrator`, as in the source.
+describes and runs the `approve` command itself. `seat-hook.mjs` (a PreToolUse hook) checks the calling agent's
+type against the seat file on every call, so only the seat agent approves and it loses that the moment the human
+takes the seat back. The human approves from their own terminal. Nobody edits `.claude/atdd/**`, the settings files
+or the waivers file through Claude Code; the guard also hashes config.json and the waivers file at approval.
 The operator agent's memory starts as skeleton files: headings, the format for an entry,
 and generic default rules (approval checklist, always-escalate list), no source-project
 decisions.
@@ -143,8 +146,8 @@ node bin/atdd-crew.mjs doctor [target-dir]
   are left alone and listed as skipped, unless `--force`. `config.json`,
   `operator-seat.json` and `.claude/agent-memory/**` are never overwritten, even with `--force`. Merges into `<target>/.claude/settings.json`
   (creates it if missing, preserves everything else, no duplicates on re-run):
-  `permissions.deny` gets `Edit(<acceptanceTests>/.approved.json)` and
-  `Write(<acceptanceTests>/.approved.json)`; `hooks.PreCompact` gets the keep/drop
+  `permissions.deny` gets `Edit(.claude/atdd/approved.json)` and
+  `Write(.claude/atdd/approved.json)`; `hooks.PreToolUse` gets the seat hook; `hooks.PreCompact` gets the keep/drop
   echo hook from the source. Prints next steps (edit config, wire pending exclusion,
   write a first story, run `/acceptance-tdd-batch <id>`).
 - `doctor`: checks config parses, configured paths exist, commands are set, seat file

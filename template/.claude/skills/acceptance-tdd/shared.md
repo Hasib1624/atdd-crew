@@ -94,7 +94,7 @@ runs and the report shows `lint: skipped`.
 
 ## 2b. Delegation (an agent stands in for the operator)
 
-First read `.claude/atdd/operator-seat.json` (see `.claude/atdd/roles.yaml`). If `holder` is `agent`, that agent *is* the operator: send it every gate, question and approval, and it decides under the full operator role except `human_only`. The rest of this section is the `holder: human` case, where the agent only gives verdicts.
+First read `.claude/atdd/operator-seat.json` (see `.claude/atdd/roles.yaml`). If `holder` is `agent`, that agent *is* the operator: send it every gate, question and approval, and it decides under the full operator role except `human_only`. It also runs the `approve` command itself once it approves; the orchestrator does not. The rest of this section is the `holder: human` case, where the agent only gives verdicts.
 
 Who may do what (including running the `approve` command) is in `.claude/atdd/roles.yaml`; follow it. The delegation there names the agent (`operator`).
 
@@ -108,12 +108,12 @@ memory in `.claude/agent-memory/operator/`):
 
 Act on its first verdict line:
 
-- `APPROVE` / `REJECT`: treat as the operator's approval or feedback at G7, including a
-  subset. The orchestrator, not the `operator` agent, runs the `approve` command with
-  `ATDD_ROLE=orchestrator` set (the prefix is required when an agent holds the operator
-  seat; no other role sets it) after moving rejected tests out of the tree. Record
-  "approved by the operator agent (delegate)" with its reasons under
-  `## Implementation notes`.
+- `APPROVE` / `REJECT`: at G7 this is advice, not approval: the human holds the seat, so
+  only the human can run the `approve` command. Move rejected tests out of the tree, then
+  stop and give the human the verdict, its reasons and the exact command to run in their
+  own terminal (`commands.approve`, plus `--yes` when the listing needs it). Do not try to
+  run it yourself: the guard and the seat hook refuse it. Record "recommended by the
+  operator agent (delegate), approved by the operator" under `## Implementation notes`.
 - `ANSWER`: use it, record it and its cited source under `## Implementation notes`.
 - `ESCALATE`: stop and ask the operator as before; when the operator answers, send the `operator` agent
   the answer so it can update its memory.
@@ -159,7 +159,8 @@ because they decide the expected values, as is anything in `paths.frozen`. Chang
 one needs the operator's `approve --yes`.
 Record each frozen test's path and sha256 under `## Implementation notes`, written
 by the orchestrator (`dev` writes only under `### dev`). The operator then runs
-the `approve` command; per `.claude/atdd/roles.yaml` only the operator, or the orchestrator after an operator or delegated-agent APPROVE, runs it; no worker or other reviewer does. It lists
+the `approve` command; only the operator seat holder runs it (the human from a terminal, or the seat agent),
+and the seat hook blocks everyone else, the orchestrator included (`.claude/atdd/roles.yaml`). It lists
 added, changed and removed files and refuses to re-approve an already approved file
 that changed unless the operator passes `--yes`; the operator checks that only this batch's
 files are listed as added.
@@ -241,5 +242,5 @@ criterion ID in the message. The orchestrator proposes the commit (message and f
 list) and the operator approves it; do not start the next criterion with the previous
 one uncommitted, so stop and wait. If the operator declines, continue only on their
 explicit instruction and record the uncommitted state under `## Implementation
-notes`. The commit includes `.approved.json` and `pending.json`. Work on a short-lived branch or on `main`, as the
+notes`. The commit includes `.claude/atdd/approved.json` and `pending.json`. Work on a short-lived branch or on `main`, as the
 operator prefers. Never push.

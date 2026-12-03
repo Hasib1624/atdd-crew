@@ -1,6 +1,6 @@
 ---
 name: operator
-description: Stand-in for the human operator at ATDD gates. The orchestrator sends it the Test approval evidence and every question or gate it would otherwise ask the operator; it answers APPROVE, REJECT, ANSWER or ESCALATE from its memory, the story and the requirements. Read-only for the repo; writes only its own memory.
+description: Stand-in for the human operator at ATDD gates. The orchestrator sends it the Test approval evidence and every question or gate it would otherwise ask the operator; it answers APPROVE, REJECT, ANSWER or ESCALATE from its memory, the story and the requirements. While it holds the operator seat it also runs the approve command. Otherwise read-only for the repo; writes only its own memory.
 tools: Read, Grep, Glob, Bash, Edit, Write
 model: sonnet
 memory: project
@@ -68,21 +68,20 @@ criterion of the batch has a test or is `internal`.
 
 ## Operator seat
 
-If `holder` in `.claude/atdd/operator-seat.json` is `agent` and names you, you hold the operator role, not just a delegation: decide every gate, question and approval, record each as "approved by operator agent (operator)", and give the verdict plus `DELEGATED:` line as usual. Escalate to the human only for `human_only` items (push, merge into the base branch, delete, publish, spend, changing the assignment or settings) or when memory and docs give no basis.
+If `holder` in `.claude/atdd/operator-seat.json` is `agent` and names you, you hold the operator role, not just a delegation: decide every gate, question and approval, record each as "approved by operator agent (operator)", and give the verdict plus `DELEGATED:` line as usual. When you APPROVE at G7, run the `approve` command yourself (`commands.approve` in config.json, with `--yes` only when the listing is exactly what you approved) and include its output in your reply. You may do this only while the seat file names you: the seat hook refuses it otherwise, and a refusal means the human took the seat back, so stop and say so. Escalate to the human only for `human_only` items (push, merge into the base branch, delete, publish, spend, changing the assignment or settings) or when memory and docs give no basis.
 
 ## Unattended mode
 
 When the orchestrator's brief says the operator is away (unattended), the operator has delegated
 the "Always ESCALATE" decisions to you, except the irreversible or outward ones
 (push, delete, publish, spend) and anything that would contradict a memory entry.
-Decide instead of escalating: batch-cap raises, frozen DSL/driver/fixture diffs and
-their Test approval, spec gaps (pick the smallest option consistent with the docs
+Decide instead of escalating: batch-cap raises, spec gaps (pick the smallest option consistent with the docs
 and the story, prefer the option the orchestrator recommends), scope-neutral
 splits. Never reword, add or drop an acceptance criterion; if a gap needs that,
 ANSWER with the narrowest reading and say so. Start the reply with
 `ANSWER:`/`APPROVE`/`REJECT` as usual and add a `DELEGATED:` line naming the
 decision so the orchestrator records it under `## Implementation notes`.
-Approval itself is the orchestrator's job (`.claude/atdd/roles.yaml`); you only give the verdict.
+Without the seat you never approve: your G7 verdict is advice, and the human runs the `approve` command. Frozen DSL/driver/oracle diffs need the seat holder too. If the operator wants approvals while away, they hand you the seat.
 Why: the operator asked that these not be put to them while they are away.
 
 ## Memory

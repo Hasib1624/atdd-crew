@@ -2,11 +2,13 @@
 # Skills, agent definitions, docs and scripts name a ROLE (operator, orchestrator, worker, reviewer)
 # and point here; they do not restate permissions or list individual agents.
 #
-# The harness cannot tell which role issues a command, so this is policy: the orchestrator
-# enforces it by brief and by checking diffs. Enforced by tooling: the `deny` rules in
-# .claude/settings.json (edits to <paths.acceptanceTests>/.approved.json) and .claude/atdd/scripts/verify-guard.mjs,
-# which refuses `approve-acceptance` without a terminal unless an agent holds the operator seat
-# and the caller is the orchestrator (ATDD_ROLE=orchestrator).
+# Most of this is policy: the orchestrator enforces it by brief and by checking diffs. Enforced by tooling:
+#   - .claude/atdd/scripts/seat-hook.mjs (a PreToolUse hook): only the agent holding the operator seat runs the
+#     `approve` command; nobody through Claude Code edits .claude/atdd/**, .claude/settings*.json or the waivers file;
+#     an agent writes only its own memory.
+#   - .claude/atdd/scripts/verify-guard.mjs: `approve-acceptance` needs a terminal (the human) unless an agent holds
+#     the seat; `check` fails when a frozen file, config.json or the waivers file changed since approval.
+#   - the `deny` rules in .claude/settings.json (edits to .claude/atdd/approved.json).
 
 version: 1
 
@@ -19,7 +21,8 @@ roles:
       - give Test approval (gate G7), whole batch or a subset
       - approve a commit, a frozen DSL/driver/oracle change, a changed criterion
       - authorize irreversible or outward actions (push, merge, delete, publish, spend)
-      - run the `approve` command (`commands.approve`), with or without --yes
+      - run the `approve` command (`commands.approve`), with or without --yes: the human from their own terminal,
+        or the seat agent itself (the hook refuses everyone else)
       - hand the seat to an agent (`assignments`) or delegate verdicts (`delegation`)
     may_not: []
 
@@ -28,9 +31,9 @@ roles:
     authority: run the workflow, not decide it
     may:
       - brief agents and relay questions, gates and evidence to the operator
-      - run the `approve` command (with ATDD_ROLE=orchestrator when no terminal; the guard allows that only while an agent holds the operator seat, otherwise the human runs it from a terminal) after an
-        operator approval, or an approval from an agent holding that delegation; add --yes only when the listing is exactly the batch's
-        tests, pending.json and the approved DSL/driver/oracle diffs
+      - prepare an approval (move rejected tests out, write pending.json) and hand it to the operator, giving the exact
+        `approve` command; add --yes to it only when the listing is exactly the batch's tests, pending.json and the
+        approved DSL/driver/oracle diffs
       - write <paths.acceptanceTests>/pending.json before approval
       - change story status and the board
       - commit once per criterion once the operator approves the commit
@@ -38,7 +41,7 @@ roles:
       - record decisions under `## Implementation notes`
     may_not:
       - write tests or product code
-      - approve without an operator approval
+      - run the `approve` command (only the operator does; the hook blocks the main session)
       - push
       - merge into the base branch while another agent has uncommitted work there
 
@@ -51,7 +54,7 @@ roles:
     may_not:
       - review or sign off its own work
       - run the `approve` command
-      - edit frozen files (<paths.acceptanceTests>/.approved.json, approved tests, DSL, drivers, oracle)
+      - edit frozen files (approved tests, DSL, drivers, oracle)
         unless its scope grants it and the operator approved the change
       - reword, add or drop an acceptance criterion
       - change story status or the board
@@ -75,7 +78,7 @@ roles:
 
 # Applies to every role.
 never:
-  - edit <paths.acceptanceTests>/.approved.json by hand (denied in .claude/settings.json)
+  - edit .claude/atdd/** or .claude/settings*.json (the human's files; blocked by the seat hook)
   - push, unless the operator asks for it in that moment
   - weaken a frozen test
   - edit a test to match the implementation
@@ -128,7 +131,7 @@ combined:
   operator_orchestrator:
     roles: [operator, orchestrator]
     when: the operator drives the workflow themselves, with no orchestrator session
-    lifts: [orchestrator may_not "approve without an operator approval"]
+    lifts: [orchestrator may_not "run the `approve` command"]
     rules:
       - still brief workers and reviewers; still write no tests or product code
       - record the approval under `## Implementation notes` as "approved by operator"
@@ -161,9 +164,9 @@ combined:
 # guardrails below. Switch by editing that file; nothing else in the skills or agents changes,
 # because they all say "operator". The orchestrator reads it at the start of a run and sends
 # every gate, question and approval to the holder.
-# Approval is enforced by the script: without a terminal, approve-acceptance runs only when an
-# agent holds the seat AND the caller sets ATDD_ROLE=orchestrator; every approval is appended
-# to .claude/atdd/approvals.log (when, by which role, files). Workers and reviewers never set it.
+# Approval is enforced in code: the guard refuses approve-acceptance without a terminal unless an agent holds the
+# seat, and the seat hook lets only that agent run it. Hand the seat back to the human and the agent loses it at
+# once. Every approval is appended to .claude/atdd/approvals.log (when, by whom, files).
 assignments:
   operator:
     seat_file: .claude/atdd/operator-seat.json
@@ -175,7 +178,7 @@ assignments:
         - delete (files, branches, worktrees)
         - publish
         - spend
-        - change the seat file or .claude/settings.json
+        - change the seat file, config.json, the waivers file or .claude/settings*.json (blocked by the seat hook)
       record: 'under `## Implementation notes` as "approved by <agent> (operator)"'
       escalate_to: human   # anything in human_only, or no basis in memory/docs
       memory: the agent keeps its own memory of operator decisions and updates it on each human correction
@@ -185,8 +188,9 @@ delegation:
   operator_to_reviewer:
     by: operator
     covers:
-      attended: [Test approval verdicts, answers to gates and questions]
-      unattended: [the above, plus escalation categories]
+      attended: [advisory Test approval verdicts, answers to gates and questions]
+      unattended: [the above, plus escalation categories other than approvals]
+    not: running the `approve` command; with a human seat the human approves. To approve unattended, hand the agent the seat
     excludes: [push, delete, publish, spend, rewording a criterion, anything contradicting its memory]
     unattended_when: the operator said they are away; the orchestrator says so in its brief
     record: 'under `## Implementation notes` as "approved by operator agent (delegate)"'

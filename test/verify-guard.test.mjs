@@ -2,7 +2,7 @@
 // with its own .claude/atdd/config.json.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, describe, it } from 'node:test';
@@ -37,60 +37,95 @@ function write(root, rel, text) {
   writeFileSync(file, text);
 }
 
+const MANIFEST = '.claude/atdd/approved.json';
+const SEAT = '.claude/atdd/operator-seat.json';
+const AGENT_SEAT = '{"holder":"agent","agent":"operator"}';
+
+// Runs without a terminal, so approvals need an agent-held seat; one is written when the fixture has none.
 function guard(root, ...args) {
-  const r = spawnSync(process.execPath, [SCRIPT, ...args, root], {
-    encoding: 'utf8',
-    env: { ...process.env, GUARD_APPROVE_NO_TTY: '1' },
-  });
+  if (args[0] === 'approve-acceptance' && !existsSync(join(root, SEAT))) write(root, SEAT, AGENT_SEAT);
+  const r = spawnSync(process.execPath, [SCRIPT, ...args, root], { encoding: 'utf8' });
   return { status: r.status, out: `${r.stdout}${r.stderr}` };
 }
 
 const CLEAN_TEST = 'import { it } from "vitest";\nit("works", () => {});\n';
 
-describe('approve-acceptance is operator-or-orchestrator-only', () => {
-  it('refuses without a terminal', () => {
+describe('approve-acceptance follows the operator seat', () => {
+  // The old test-only and role overrides must not open the door any more.
+  const noTty = (seat) => {
     const root = fixtureRoot(null);
+    if (seat) write(root, SEAT, seat);
     const r = spawnSync(process.execPath, [SCRIPT, 'approve-acceptance', root], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, GUARD_APPROVE_NO_TTY: '' },
-    });
-    assert.equal(r.status, 2);
-    assert.match(r.stderr, /interactive terminal/);
-  });
-
-  const noTty = (seat, role) => {
-    const root = fixtureRoot(null);
-    if (seat) write(root, '.claude/atdd/operator-seat.json', seat);
-    const r = spawnSync(process.execPath, [SCRIPT, 'approve-acceptance', root], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, GUARD_APPROVE_NO_TTY: '', ATDD_ROLE: role ?? '' },
+      env: { ...process.env, GUARD_APPROVE_NO_TTY: '1', ATDD_ROLE: 'orchestrator' },
     });
     return { ...r, root };
   };
-  const agentSeat = '{"holder":"agent","agent":"operator"}';
 
-  it('refuses without a terminal when the seat is human, missing or unreadable', () => {
-    assert.equal(noTty('{"holder":"human"}', 'orchestrator').status, 2);
-    assert.equal(noTty(undefined, 'orchestrator').status, 2);
-    assert.equal(noTty('{not json', 'orchestrator').status, 2);
-    assert.equal(noTty('{"holder":"agent"}', 'orchestrator').status, 2); // agent seat without a name
+  it('refuses without a terminal when the seat is human, missing or unreadable, whatever the environment says', () => {
+    for (const seat of ['{"holder":"human"}', undefined, '{not json', '{"holder":"agent"}']) {
+      const r = noTty(seat);
+      assert.equal(r.status, 2, String(seat));
+      assert.match(r.stderr, /terminal/);
+    }
   });
 
-  it('refuses an agent seat unless the caller is the orchestrator', () => {
-    const r = noTty(agentSeat, 'dev');
-    assert.equal(r.status, 2);
-    assert.match(r.stderr, /ATDD_ROLE=orchestrator/);
-    assert.equal(noTty(agentSeat, undefined).status, 2);
-  });
-
-  it('lets the orchestrator approve under an agent seat and logs it', () => {
-    const r = noTty(agentSeat, 'orchestrator');
-    assert.notEqual(r.status, 2);
+  it('lets an agent-held seat approve without a terminal and logs the seat agent', () => {
+    const r = noTty(AGENT_SEAT);
+    assert.equal(r.status, 0, r.stderr);
     const log = JSON.parse(readFileSync(join(r.root, '.claude/atdd/approvals.log'), 'utf8').trim().split('\n').at(-1));
-    assert.equal(log.by, 'orchestrator');
-    assert.equal(log.holder, 'operator');
+    assert.equal(log.by, 'operator');
+    assert.equal(log.seat, 'agent');
+  });
+});
+
+describe('the guard freezes its own config', () => {
+  const approved = () => {
+    const root = fixtureRoot({ paths: { waivers: 'tests/waivers.json' } });
+    write(root, 'tests/acceptance/a.test.ts', CLEAN_TEST);
+    write(root, 'tests/waivers.json', '[]\n');
+    assert.equal(guard(root, 'approve-acceptance').status, 0);
+    assert.equal(guard(root, 'check').status, 0);
+    return root;
+  };
+
+  it('keeps the manifest at a fixed path', () => {
+    const root = approved();
+    assert.ok(existsSync(join(root, MANIFEST)));
+  });
+
+  it('fails when config.json changes after approval', () => {
+    const root = approved();
+    write(root, '.claude/atdd/config.json', JSON.stringify({ paths: { waivers: 'tests/waivers.json' }, guard: { defaultTimeoutMs: 999999 } }));
+    const r = guard(root, 'check');
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /\.claude\/atdd\/config\.json: changed since approval/);
+  });
+
+  it('fails when config.json points the acceptance tests somewhere empty', () => {
+    const root = approved();
+    mkdirSync(join(root, 'empty'));
+    write(root, '.claude/atdd/config.json', JSON.stringify({ paths: { acceptanceTests: 'empty', dsl: 'empty/dsl', waivers: 'tests/waivers.json' } }));
+    const r = guard(root, 'check');
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /config\.json: changed since approval/);
+  });
+
+  it('fails when the waivers file changes after approval', () => {
+    const root = approved();
+    write(root, 'tests/waivers.json', JSON.stringify([{ file: 'x', match: 'y', reason: 'r', owner: 'o', date: 'd' }]));
+    const r = guard(root, 'check');
+    assert.equal(r.status, 1, r.out);
+    assert.match(r.out, /tests\/waivers\.json: changed since approval/);
+  });
+
+  it('re-approval with --yes accepts a config change', () => {
+    const root = approved();
+    write(root, '.claude/atdd/config.json', JSON.stringify({ paths: { waivers: 'tests/waivers.json' }, guard: { defaultTimeoutMs: 1000 } }));
+    assert.equal(guard(root, 'approve-acceptance').status, 1);
+    assert.equal(guard(root, 'approve-acceptance', '--yes').status, 0);
+    assert.equal(guard(root, 'check').status, 0);
   });
 });
 
@@ -237,7 +272,7 @@ describe('acceptance manifest', () => {
     write(root, 'tests/acceptance/a/c.test.ts', 'c\n');
     const a = guard(root, 'approve-acceptance');
     assert.equal(a.status, 0, a.out);
-    const manifest = JSON.parse(readFileSync(join(root, 'tests/acceptance/.approved.json'), 'utf8'));
+    const manifest = JSON.parse(readFileSync(join(root, MANIFEST), 'utf8'));
     assert.deepEqual(Object.keys(manifest.files), ['a/c.test.ts', 'b.test.ts']);
     assert.match(manifest.files['b.test.ts'], /^[0-9a-f]{64}$/);
     const c = guard(root, 'check');
@@ -280,7 +315,7 @@ describe('acceptance manifest', () => {
     write(root, 'tests/acceptance/a.test.ts', 'one\n');
     write(root, 'packages/test-helpers/src/acceptance/dsl.ts', 'export const x = 1;\n');
     assert.equal(guard(root, 'approve-acceptance').status, 0);
-    const manifest = JSON.parse(readFileSync(join(root, 'tests/acceptance/.approved.json'), 'utf8'));
+    const manifest = JSON.parse(readFileSync(join(root, MANIFEST), 'utf8'));
     assert.deepEqual(Object.keys(manifest.files), ['@dsl/dsl.ts', 'a.test.ts']);
     assert.equal(guard(root, 'check').status, 0);
     write(root, 'packages/test-helpers/src/acceptance/dsl.ts', 'export const x = 2;\n');
@@ -322,7 +357,7 @@ describe('acceptance manifest', () => {
     write(root, 'packages/test-helpers/src/golden.ts', 'g1\n');
     write(root, 'fixtures/F-X/golden.json', '{}\n');
     assert.equal(guard(root, 'approve-acceptance').status, 0);
-    const keys = Object.keys(JSON.parse(readFileSync(join(root, 'tests/acceptance/.approved.json'), 'utf8')).files);
+    const keys = Object.keys(JSON.parse(readFileSync(join(root, MANIFEST), 'utf8')).files);
     assert.deepEqual(keys, ['@oracle/fixtures/F-X/golden.json', '@oracle/packages/test-helpers/src/golden.ts', 'a.test.ts']);
     assert.equal(guard(root, 'check').status, 0);
     write(root, 'fixtures/F-X/golden.json', '{"a":1}\n');
@@ -353,7 +388,7 @@ describe('acceptance manifest', () => {
   it('approve refuses to overwrite an unreadable manifest without --yes', () => {
     const root = fixtureRoot();
     write(root, 'tests/acceptance/a.test.ts', 'one\n');
-    write(root, 'tests/acceptance/.approved.json', '{ nope');
+    write(root, MANIFEST, '{ nope');
     const r = guard(root, 'approve-acceptance');
     assert.equal(r.status, 1, r.out);
     assert.match(r.out, /unreadable/);
@@ -374,7 +409,7 @@ describe('acceptance manifest', () => {
     write(root, 'tests/acceptance/b.test.ts', 'two\n');
     write(root, 'tests/acceptance/pending.json', '["tests/acceptance/b.test.ts"]\n');
     guard(root, 'approve-acceptance');
-    const keys = Object.keys(JSON.parse(readFileSync(join(root, 'tests/acceptance/.approved.json'), 'utf8')).files);
+    const keys = Object.keys(JSON.parse(readFileSync(join(root, MANIFEST), 'utf8')).files);
     assert.deepEqual(keys, ['a.test.ts', 'b.test.ts']);
     assert.equal(guard(root, 'check').status, 0);
     write(root, 'tests/acceptance/pending.json', '[]\n'); // a criterion went green: no failure
@@ -404,7 +439,7 @@ describe('acceptance manifest', () => {
     const root = fixtureRoot();
     write(root, 'tests/acceptance/a.test.ts', 'one\n');
     guard(root, 'approve-acceptance');
-    const file = join(root, 'tests/acceptance/.approved.json');
+    const file = join(root, MANIFEST);
     const manifest = JSON.parse(readFileSync(file, 'utf8'));
     delete manifest.pending;
     writeFileSync(file, JSON.stringify(manifest));
@@ -418,7 +453,7 @@ describe('acceptance manifest', () => {
 
   it('fails on a malformed manifest', () => {
     const root = fixtureRoot();
-    write(root, 'tests/acceptance/.approved.json', '{ nope');
+    write(root, MANIFEST, '{ nope');
     const r = guard(root, 'check');
     assert.equal(r.status, 1, r.out);
     assert.match(r.out, /not valid JSON/);
@@ -452,7 +487,7 @@ describe('frozen paths', () => {
     write(root, 'budgets.json', '{}');
     const a = guard(root, 'approve-acceptance');
     assert.equal(a.status, 0, a.out);
-    const keys = Object.keys(JSON.parse(readFileSync(join(root, 'tests/acceptance/.approved.json'), 'utf8')).files);
+    const keys = Object.keys(JSON.parse(readFileSync(join(root, MANIFEST), 'utf8')).files);
     assert.deepEqual(keys, ['@frozen/budgets.json', '@frozen/perf/index.perf.test.ts', '@frozen/perf/support.ts', 'a.test.ts']);
     assert.equal(guard(root, 'check').status, 0);
   });
@@ -527,7 +562,7 @@ describe('config-driven behaviour', () => {
     write(root, 'tests/acceptance/a.test.ts', 'one\n');
     write(root, 'tests/acceptance/dsl/d.ts', 'd\n');
     assert.equal(guard(root, 'approve-acceptance').status, 0);
-    const keys = Object.keys(JSON.parse(readFileSync(join(root, 'tests/acceptance/.approved.json'), 'utf8')).files);
+    const keys = Object.keys(JSON.parse(readFileSync(join(root, MANIFEST), 'utf8')).files);
     assert.deepEqual(keys, ['@dsl/d.ts', 'a.test.ts']);
   });
 

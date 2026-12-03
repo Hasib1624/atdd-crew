@@ -12,6 +12,8 @@ const CONFIG = '.claude/atdd/config.json';
 const SEAT = '.claude/atdd/operator-seat.json';
 const SETTINGS = '.claude/settings.json';
 const MEMORY_DIR = '.claude/agent-memory/';
+const MANIFEST = '.claude/atdd/approved.json';
+const SEAT_HOOK = { matcher: 'Bash|Edit|Write|MultiEdit|NotebookEdit', hooks: [{ type: 'command', command: 'node "$CLAUDE_PROJECT_DIR/.claude/atdd/scripts/seat-hook.mjs"', timeout: 10 }] };
 const PRECOMPACT_COMMAND =
   'echo "When compacting, keep: current story and criterion status; branch and uncommitted changes; the user\'s decisions and approvals (quoted, with who gave them); open gates and failing tests with their error output; the next step. Drop: file contents, tool logs and exploration that led nowhere. Cite repo files by path."';
 
@@ -36,14 +38,17 @@ function targetDir(arg) {
   return dir;
 }
 
-/** Adds the deny rules and the PreCompact hook to a settings object without duplicating or dropping anything. */
-function mergeSettings(settings, acceptanceTests) {
+/** Adds the deny rules, the seat hook and the PreCompact hook to a settings object without duplicating or dropping anything. */
+function mergeSettings(settings) {
   const out = { ...settings };
-  const deny = [`Edit(${acceptanceTests}/.approved.json)`, `Write(${acceptanceTests}/.approved.json)`];
+  const deny = [`Edit(${MANIFEST})`, `Write(${MANIFEST})`];
   out.permissions = { ...out.permissions };
   const have = Array.isArray(out.permissions.deny) ? out.permissions.deny : [];
   out.permissions.deny = [...have, ...deny.filter((d) => !have.includes(d))];
   out.hooks = { ...out.hooks };
+  const tool = Array.isArray(out.hooks.PreToolUse) ? out.hooks.PreToolUse : [];
+  const hooked = tool.some((g) => g?.hooks?.some((h) => h?.command === SEAT_HOOK.hooks[0].command));
+  out.hooks.PreToolUse = hooked ? tool : [...tool, SEAT_HOOK];
   const pre = Array.isArray(out.hooks.PreCompact) ? out.hooks.PreCompact : [];
   const present = pre.some((g) => g?.hooks?.some((h) => h?.command === PRECOMPACT_COMMAND));
   out.hooks.PreCompact = present ? pre : [...pre, { hooks: [{ type: 'command', command: PRECOMPACT_COMMAND, timeout: 10 }] }];
@@ -84,15 +89,7 @@ function init(args) {
     }
   }
 
-  // Settings merge. The deny rule follows the target's own config when it has one.
-  let acceptanceTests = 'tests/acceptance';
-  for (const cfg of [join(target, CONFIG), join(TEMPLATE, CONFIG)]) {
-    try {
-      acceptanceTests = String(readJson(cfg).paths?.acceptanceTests ?? acceptanceTests).replace(/\\/g, '/').replace(/\/+$/, '');
-      break;
-    } catch { /* fall through to the next candidate */ }
-  }
-  const merged = mergeSettings(current, acceptanceTests);
+  const merged = mergeSettings(current);
   const settingsChanged = JSON.stringify(merged) !== JSON.stringify(current);
   if (settingsChanged && !dry) {
     mkdirSync(dirname(settingsFile), { recursive: true });
@@ -150,7 +147,15 @@ function doctor(args) {
   } catch (err) {
     problems.push(`${SEAT}: ${err.code === 'ENOENT' ? 'missing (run init)' : `not valid JSON (${err.message})`}`);
   }
-  if (!existsSync(join(target, '.claude/atdd/scripts/verify-guard.mjs'))) problems.push('.claude/atdd/scripts/verify-guard.mjs: missing (run init)');
+  for (const s of ['verify-guard.mjs', 'seat-hook.mjs']) {
+    if (!existsSync(join(target, `.claude/atdd/scripts/${s}`))) problems.push(`.claude/atdd/scripts/${s}: missing (run init)`);
+  }
+  try {
+    const hooks = readJson(join(target, SETTINGS)).hooks?.PreToolUse ?? [];
+    if (!hooks.some((g) => g?.hooks?.some((h) => String(h?.command).includes('seat-hook.mjs')))) problems.push(`${SETTINGS}: the seat hook is not installed (run init)`);
+  } catch {
+    problems.push(`${SETTINGS}: missing or not valid JSON (run init)`);
+  }
   for (const p of problems) console.log(`problem: ${p}`);
   if (problems.length === 0) console.log('atdd-crew doctor: ok');
   return problems.length ? 1 : 0;

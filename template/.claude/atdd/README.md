@@ -100,7 +100,7 @@ The codes are internal labels for the skill files. Anything shown to the operato
 | G4 | Plan out of scope | Plan leaves the story's scope, adds a dependency, has open questions, or fails `framework-expert` review after one revision |
 | G5 | Still red | Acceptance test still red after all steps and one plan revision |
 | G6 | Outside regression | Regression outside the current story |
-| G7 | Test approval | Approval of the red acceptance tests by the operator or the agent they delegated to; the orchestrator then runs the `approve` command (roles: `.claude/atdd/roles.yaml`) |
+| G7 | Test approval | Approval of the red acceptance tests by the operator seat holder, who then runs the `approve` command: the human from their own terminal, or the seat agent itself (a delegate's verdict is advice only). The seat hook blocks everyone else (roles: `.claude/atdd/roles.yaml`) |
 
 Surfaces: `api` and `cli` get acceptance tests; `ui` needs a browser driver (G0 until `commands.ui` is set); `internal` gets unit tests only.
 

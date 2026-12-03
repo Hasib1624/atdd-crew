@@ -4,14 +4,15 @@
 //   check                 (a) no skipped, focused, todo or fixme tests and no raised timeouts in files matching guard.codeFile
 //                             under guard.scanDirs; no skipIf/runIf in acceptance test files unless paths.waivers waives that line;
 //                         (b) the acceptance tests, the DSL, the oracle and frozen files match the approved manifest
-//                             <acceptanceTests>/.approved.json. Keys: "<path relative to acceptanceTests>" for tests,
+//                             .claude/atdd/approved.json (a fixed path, so editing config.json cannot move it). Keys: "<path relative to acceptanceTests>" for tests,
 //                             "@dsl/<path>", "@oracle/<repo path>", "@frozen/<repo path>". Changing an approved file needs --yes,
-//                             a new one does not;
+//                             a new one does not. The guard's own inputs (config.json, the waivers file) are frozen too,
+//                             under the manifest's "guard" object, so retargeting a path or adding a waiver fails the check;
 //                         (c) every path in <acceptanceTests>/pending.json exists, is approved and was in the pending snapshot
 //                             stored in the manifest (the list may shrink, never grow without an operator approval)
 //   approve-acceptance    rewrite the manifest; lists added, changed and removed files; refuses when an approved file changed,
-//                         was removed, or the old manifest is unreadable, unless --yes. Needs a terminal, or an agent-held seat
-//                         (.claude/atdd/operator-seat.json) plus ATDD_ROLE=orchestrator.
+//                         was removed, or the old manifest is unreadable, unless --yes. Needs a terminal (the human), or an
+//                         agent-held seat (.claude/atdd/operator-seat.json); which agent may run it is checked by seat-hook.mjs.
 // Grep-level by design: every matching line is reported with file:line. `root` defaults to the nearest directory
 // (from the cwd upwards) holding .claude/atdd/config.json. Exit 0 when clean, 1 on a problem, 2 on bad usage.
 // Imports only `node:` built-ins.
@@ -22,10 +23,12 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 const CONFIG = '.claude/atdd/config.json';
 const SEAT = '.claude/atdd/operator-seat.json'; // { "holder": "human" | "agent", "agent": "<agent name>" }
 const APPROVAL_LOG = '.claude/atdd/approvals.log'; // one JSON line per approval
+const MANIFEST = '.claude/atdd/approved.json';
 const SKIP_DIRS = new Set(['node_modules', 'dist']);
 const DSL_KEY = '@dsl/';
 const ORACLE_KEY = '@oracle/';
 const FROZEN_KEY = '@frozen/';
+const GUARD_KEY = '@guard/';
 const ACC_CONDITIONAL_SKIP = /\b(?:skipIf|runIf)\s*\(/;
 const SKIP_PATTERNS = [
   [/\.(?:skip|only|todo|fixme)\b/, 'skip/only/todo/fixme'],
@@ -67,7 +70,7 @@ function loadConfig(root) {
     testFile: new RegExp(g.testFile),
     codeFile: new RegExp(g.codeFile),
     timeout: Number(g.defaultTimeoutMs),
-    manifest: `${acc}/.approved.json`,
+    manifest: MANIFEST,
     pending: `${acc}/pending.json`, // approved tests whose criterion is not green yet; the project's runner excludes them
   };
 }
@@ -146,6 +149,7 @@ function keyPath(cfg, key) {
   if (key.startsWith(DSL_KEY)) return `${cfg.dsl}/${key.slice(DSL_KEY.length)}`;
   if (key.startsWith(ORACLE_KEY)) return key.slice(ORACLE_KEY.length);
   if (key.startsWith(FROZEN_KEY)) return key.slice(FROZEN_KEY.length);
+  if (key.startsWith(GUARD_KEY)) return key.slice(GUARD_KEY.length);
   return `${cfg.acc}/${key}`;
 }
 
@@ -165,6 +169,32 @@ function acceptanceHashes(root, cfg) {
     for (const p of paths) for (const file of filesAt(root, p)) hashes[prefix + toRel(root, file)] = sha256(file);
   }
   return Object.fromEntries(Object.entries(hashes).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+}
+
+/** Current sha256 of the guard's own inputs: config.json and, when present, the waivers file. */
+function guardHashes(root, cfg) {
+  const hashes = {};
+  for (const rel of [CONFIG, cfg.waivers]) if (existsSync(join(root, rel))) hashes[GUARD_KEY + rel] = sha256(join(root, rel));
+  return hashes;
+}
+
+/** Added, changed and removed keys between an approved and a current hash map. */
+function diff(old, now) {
+  return {
+    added: Object.keys(now).filter((k) => !Object.hasOwn(old, k)),
+    changed: Object.keys(now).filter((k) => Object.hasOwn(old, k) && old[k] !== now[k]),
+    removed: Object.keys(old).filter((k) => !Object.hasOwn(now, k)),
+  };
+}
+
+/** The guard object recorded at approval; {} for a manifest from before it existed. */
+function readGuardSnapshot(root, cfg) {
+  try {
+    const g = JSON.parse(readFileSync(join(root, cfg.manifest), 'utf8')).guard;
+    return g && typeof g === 'object' && !Array.isArray(g) ? g : {};
+  } catch {
+    return {};
+  }
 }
 
 /** The approved manifest's files object: null when the file is absent, undefined when unreadable. */
@@ -250,6 +280,10 @@ function checkAcceptance(root, cfg, problems) {
   for (const rel of Object.keys(approved)) {
     if (!Object.hasOwn(current, rel)) problems.push(`${keyPath(cfg, rel)}: removed since approval`);
   }
+  const g = diff(readGuardSnapshot(root, cfg), guardHashes(root, cfg));
+  for (const k of g.added) problems.push(`${keyPath(cfg, k)}: not frozen yet; re-approve to freeze the guard's config`);
+  for (const k of g.changed) problems.push(`${keyPath(cfg, k)}: changed since approval`);
+  for (const k of g.removed) problems.push(`${keyPath(cfg, k)}: removed since approval`);
   checkPending(root, cfg, approved, readPendingSnapshot(root, cfg), problems);
   return count;
 }
@@ -259,14 +293,14 @@ function approveAcceptance(root, cfg, yes) {
   const hashes = acceptanceHashes(root, cfg);
   const approved = readApproved(root, cfg);
   const unreadable = approved === undefined;
-  const old = approved ?? {};
-  const added = Object.keys(hashes).filter((k) => !Object.hasOwn(old, k));
-  const changed = Object.keys(hashes).filter((k) => Object.hasOwn(old, k) && old[k] !== hashes[k]);
-  const removed = Object.keys(old).filter((k) => !Object.hasOwn(hashes, k));
+  const guard = guardHashes(root, cfg);
+  const f = diff(approved ?? {}, hashes);
+  const g = diff(unreadable ? {} : readGuardSnapshot(root, cfg), guard);
+  const [added, changed, removed] = ['added', 'changed', 'removed'].map((k) => [...f[k], ...g[k]]);
   const result = { count: Object.keys(hashes).length, added, changed, removed, unreadable, written: false };
   if ((changed.length > 0 || removed.length > 0 || unreadable) && !yes) return result;
-  mkdirSync(join(root, cfg.acc), { recursive: true });
-  writeFileSync(join(root, cfg.manifest), `${JSON.stringify({ files: hashes, pending: readPendingList(root, cfg) }, null, 2)}\n`);
+  mkdirSync(join(root, dirname(cfg.manifest)), { recursive: true });
+  writeFileSync(join(root, cfg.manifest), `${JSON.stringify({ files: hashes, guard, pending: readPendingList(root, cfg) }, null, 2)}\n`);
   return { ...result, written: true };
 }
 
@@ -304,20 +338,13 @@ function run(argv) {
     return 2;
   }
   if (cmd === 'approve-acceptance') {
-    // A human runs this from a terminal. Without one, the seat must be held by an agent and the caller must say it is
-    // the orchestrator (ATDD_ROLE=orchestrator), so a worker cannot re-baseline by accident.
-    // The tests opt out of the terminal check with GUARD_APPROVE_NO_TTY=1.
-    const interactive = process.stdin.isTTY || process.env.GUARD_APPROVE_NO_TTY === '1';
+    // The operator seat decides. A human approves from a terminal. Without one, an agent must hold the seat; that the
+    // caller IS that agent is checked by the PreToolUse hook (seat-hook.mjs), which knows the calling agent's type.
+    const terminal = Boolean(process.stdin.isTTY);
     const seat = readSeat(root);
-    if (!interactive) {
-      if (seat.holder !== 'agent') {
-        console.error(`guard: approve-acceptance needs an interactive terminal unless an agent holds the operator seat (${SEAT})`);
-        return 2;
-      }
-      if (process.env.ATDD_ROLE !== 'orchestrator') {
-        console.error('guard: with an agent operator, only the orchestrator runs approve-acceptance: set ATDD_ROLE=orchestrator (workers and reviewers must not)');
-        return 2;
-      }
+    if (!terminal && seat.holder !== 'agent') {
+      console.error(`guard: approve-acceptance needs a terminal: the human holds the operator seat (${SEAT}). Run it yourself, in a terminal.`);
+      return 2;
     }
     const r = approveAcceptance(root, cfg, yes);
     if (r.written) {
@@ -332,12 +359,11 @@ function run(argv) {
       else console.error('guard: previously approved file(s) changed or removed; check that is intended, then rerun with --yes');
       return 1;
     }
-    const by = interactive && process.stdin.isTTY ? 'operator' : process.env.ATDD_ROLE ?? 'test';
-    const holder = by === 'operator' ? 'human' : seat.holder === 'agent' ? seat.agent : 'human';
+    const by = terminal ? 'terminal' : seat.agent;
     mkdirSync(join(root, dirname(APPROVAL_LOG)), { recursive: true });
     appendFileSync(
       join(root, APPROVAL_LOG),
-      `${JSON.stringify({ at: new Date().toISOString(), by, seat: seat.holder, holder, yes, added: r.added, changed: r.changed, removed: r.removed })}\n`,
+      `${JSON.stringify({ at: new Date().toISOString(), by, seat: seat.holder, yes, added: r.added, changed: r.changed, removed: r.removed })}\n`,
     );
     console.log(`guard: approved ${r.count} file(s) into ${cfg.manifest} (logged in ${APPROVAL_LOG})`);
     return 0;

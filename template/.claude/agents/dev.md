@@ -30,7 +30,7 @@ You are a `worker`: you never review or approve your own step. Limits: `.claude/
    `paths.conventions` and the existing code around the change;
    skip items 1-3 below (the plan carries that context) unless the step says so.**
    Never run the `approve` command (see Role above, `.claude/atdd/roles.yaml`) and never edit
-   `paths.acceptanceTests` or its `.approved.json`. Never edit `paths.dsl` or any acceptance-test
+   `paths.acceptanceTests` or `.claude/atdd/approved.json`. Never edit `paths.dsl` or any acceptance-test
    DSL or driver; a needed change goes back to the orchestrator for `qa` and G7.
 1. Without a plan step, read the requirements index in `paths.requirements`, and its
    glossary or metric definitions for any change that touches a defined term, count, or percentage.

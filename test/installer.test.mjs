@@ -32,7 +32,11 @@ describe('init', () => {
     assert.equal(r.status, 0, r.out);
     for (const f of ['.claude/atdd/config.json', '.claude/atdd/scripts/verify-guard.mjs', '.claude/atdd/scripts/stories.mjs']) assert.ok(existsSync(join(d, f)), f);
     const s = settings(d);
-    assert.deepEqual(s.permissions.deny, ['Edit(tests/acceptance/.approved.json)', 'Write(tests/acceptance/.approved.json)']);
+    assert.deepEqual(s.permissions.deny, ['Edit(.claude/atdd/approved.json)', 'Write(.claude/atdd/approved.json)']);
+    assert.ok(existsSync(join(d, '.claude/atdd/scripts/seat-hook.mjs')));
+    assert.equal(s.hooks.PreToolUse.length, 1);
+    assert.equal(s.hooks.PreToolUse[0].matcher, 'Bash|Edit|Write|MultiEdit|NotebookEdit');
+    assert.match(s.hooks.PreToolUse[0].hooks[0].command, /seat-hook\.mjs/);
     assert.equal(s.hooks.PreCompact.length, 1);
     assert.match(s.hooks.PreCompact[0].hooks[0].command, /When compacting, keep/);
     assert.match(r.out, /Next steps/);
@@ -74,19 +78,20 @@ describe('init', () => {
     assert.equal(existsSync(join(d, '.claude')), false);
   });
 
-  it('preserves existing settings keys and uses the configured acceptance path', () => {
+  it('preserves existing settings keys', () => {
     const d = target();
-    put(d, '.claude/atdd/config.json', JSON.stringify({ paths: { acceptanceTests: 'spec/acc' } }));
     put(d, '.claude/settings.json', JSON.stringify({
       model: 'sonnet',
       permissions: { allow: ['Bash(ls)'], deny: ['Read(.env)'] },
-      hooks: { PreCompact: [{ hooks: [{ type: 'command', command: 'echo mine' }] }], Stop: [{ hooks: [] }] },
+      hooks: { PreCompact: [{ hooks: [{ type: 'command', command: 'echo mine' }] }], PreToolUse: [{ matcher: 'Read', hooks: [] }], Stop: [{ hooks: [] }] },
     }));
     assert.equal(cli('init', d).status, 0);
     const s = settings(d);
     assert.equal(s.model, 'sonnet');
     assert.deepEqual(s.permissions.allow, ['Bash(ls)']);
-    assert.deepEqual(s.permissions.deny, ['Read(.env)', 'Edit(spec/acc/.approved.json)', 'Write(spec/acc/.approved.json)']);
+    assert.deepEqual(s.permissions.deny, ['Read(.env)', 'Edit(.claude/atdd/approved.json)', 'Write(.claude/atdd/approved.json)']);
+    assert.equal(s.hooks.PreToolUse.length, 2);
+    assert.equal(s.hooks.PreToolUse[0].matcher, 'Read');
     assert.equal(s.hooks.PreCompact.length, 2);
     assert.equal(s.hooks.PreCompact[0].hooks[0].command, 'echo mine');
     assert.deepEqual(s.hooks.Stop, [{ hooks: [] }]);
