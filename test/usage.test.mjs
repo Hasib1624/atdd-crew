@@ -27,7 +27,7 @@ function setup() {
     const r = spawnSync(process.execPath, [SCRIPT, ...args, '--root', root], { encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: join(home, 'claude') } });
     return { status: r.status, out: r.stdout + r.stderr };
   };
-  const rows = () => readFileSync(join(root, 'docs/stories/usage/001.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+  const rows = () => readFileSync(join(root, 'features/001-a/usage.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
   return { home, root, projects, folder: join(projects, slug(root)), run, rows };
 }
 let clock = 0;

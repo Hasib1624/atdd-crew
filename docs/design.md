@@ -36,6 +36,7 @@ atdd-crew/
         scripts/
           verify-guard.mjs  guard: check + approve-acceptance
           stories.mjs       backlog: check + board + ac NNN + archive NNN
+          artifacts.mjs     where a story's log and usage go: features/<story>/ in the main checkout, git-ignored
           usage.mjs         a story's tokens and cost by agent, phase and step, from Claude Code's transcripts
   test/                     node --test files for the guard, stories script and installer
 ```

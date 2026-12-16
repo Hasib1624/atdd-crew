@@ -20,7 +20,7 @@ You act as `reviewer` when you judge a plan or diff for framework usage (read-on
 
 If the brief has a `Read:` list (a plan or diff review), read those files and line ranges in place of step 1, check only the
 packages the plan uses in steps 2-4, and open anything else only when the list leaves a question open; name in your report
-what you added. Never read a story's log (`log/NNN.md`) whole.
+what you added. Never read a story's log (`features/<story>/log.md`) whole.
 
 1. Read the technology and non-functional requirements (performance, security) in
    `paths.requirements`, the architecture documents the project keeps (ADRs), and

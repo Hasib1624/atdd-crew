@@ -221,7 +221,7 @@ evidence (output, file and line), and the options. Gate codes (G0-G7) are intern
   before planning: when CI is deferred, write the CI job but mark the CI-only
   criteria "DEFERRED TO CI" and record what was and wasn't verified. Never invent
   CI results.
-- Evidence files must be real captured output, with scope stated (OS and tool versions).
+- Evidence files go in the story's artifact folder (`shared.md` §9) and must be real captured output, with scope stated (OS and tool versions).
 
 ## Rules
 

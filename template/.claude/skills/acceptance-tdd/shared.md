@@ -94,12 +94,26 @@ runs and the report shows `lint: skipped`.
 
 ## 2b. Delegation (an agent stands in for the operator)
 
-First read `.claude/atdd/operator-seat.json` (see `.claude/atdd/roles.yaml`). If `holder` is `agent`, that agent *is* the operator: send it every gate, question and approval, and it decides under the full operator role except `human_only`. It also runs the `approve` command itself once it approves; the orchestrator does not. The rest of this section is the `holder: human` case, where the agent only gives verdicts.
+First read `.claude/atdd/operator-seat.json` (see `.claude/atdd/roles.yaml`). Its `agent` field names the agent to ask
+(`subagent_type`), whoever holds the seat; "the `operator` agent" below means that agent.
 
-Who may do what (including running the `approve` command) is in `.claude/atdd/roles.yaml`; follow it. The delegation there names the agent (`operator`).
+If `holder` is `agent`, that agent *is* the operator: send it every gate, question and approval, and it decides under the full operator role except `human_only`. It also runs the `approve` command itself once it approves; the orchestrator does not.
 
-Instead of asking the operator, send the delegated agent (`operator`; definition in `.claude/agents/operator.md`, own
-memory in `.claude/agent-memory/operator/`):
+- Wherever these skills say "ask the operator" or "stop and ask", call that agent and carry on with its answer in the
+  same turn. That includes a choice you would put at the end of a report ("should I also fix X?").
+- Ask the human only for a `human_only` item, or when the agent answers `ESCALATE`.
+- A session you start for part of the work, or hand work to, does not know this: say in its prompt which agent holds
+  the seat and that every question goes to it, not to the human.
+- If the human says an agent is the operator but the seat file says otherwise, the file wins, because the guard and the
+  seat hook read it. Say so at the start of the run, not at the first approval, and give the human the one-line change
+  to make. Never edit the seat file yourself.
+
+The rest of this section is the `holder: human` case, where the agent only gives verdicts.
+
+Who may do what (including running the `approve` command) is in `.claude/atdd/roles.yaml`; follow it. The seat file names the agent.
+
+Instead of asking the operator, send the delegated agent (definition in `.claude/agents/<agent>.md`, own
+memory in `.claude/agent-memory/<agent>/`):
 
 - the G7 evidence of §3 (it replaces "show the operator"), and
 - every question from any worker or other reviewer,
@@ -190,7 +204,7 @@ them, red then green, under the dev brief's rules (§6); they are reviewed with 
 plan at G4. After each internal step's REFACTOR, the orchestrator adds each unit test file that step touched to
 `<paths.acceptanceTests>/internal.json` (a JSON list of repo paths) and asks the operator to approve; from then on the
 guard freezes them like acceptance tests. The sha256 lines of earlier batches are in the story log
-(`grep -E '[0-9a-f]{64}' <paths.stories>/log/<story>.md`); re-check those too. Prefer routing an internal criterion through an `api` or `cli` surface when
+(`grep -E '[0-9a-f]{64}' <artifacts>/log.md`, §9); re-check those too. Prefer routing an internal criterion through an `api` or `cli` surface when
 it has a user-visible effect. Later steps must not edit them without a new plan step and a re-approval. Module names, file paths and export
 signatures belong in the story's `## Plan`, not in the criterion text, and so does the surface: in a
 `format: criteria-v3` story it sits in the frontmatter (`surfaces: [1a=api, 2=internal]`), so the criterion says what
@@ -275,8 +289,7 @@ repeated runs show up as retries. A call that fits no step (a question, a framew
 `question`, e.g. `008 B2 C question`.
 
 When the story is verified, run `node .claude/atdd/scripts/usage.mjs <story> --summary`. It reads Claude Code's
-transcripts on this machine and saves `<paths.stories>/usage/<story>.jsonl`; include that file in the story's last
-commit. If it fails, say so in the report and carry on: it never blocks a story.
+transcripts on this machine and saves `usage.jsonl` in the story's artifact folder (§9). If it fails, say so in the report and carry on: it never blocks a story.
 
 ## 9. Keeping the context small
 
@@ -286,12 +299,12 @@ Most of a story's cost is context that is loaded and read again on every request
 criteria). At the batch's last criterion, before its commit:
 
 1. Run `node .claude/atdd/scripts/stories.mjs archive <story>`. It moves the text under `## Plan` and
-   `## Implementation notes` to `<paths.stories>/log/<story>.md`. Never copy or retype that text yourself.
+   `## Implementation notes` to `log.md` in the story's artifact folder. Never copy or retype that text yourself.
 2. If criteria are still open, write `## Handoff` in the story (above `## Notes`), replacing the previous one, in at most
    15 lines: the finished batch's number, the criteria of the next batch, DSL methods and fixtures it can reuse (file and
    name), environment quirks, the regression run time, and open questions. A fresh session knows only what is written down.
    With no open criteria, delete the section.
-3. Commit as §7 says, with the story and the log in the commit.
+3. Commit as §7 says, with the story in the commit.
 
 Then, if criteria are still open or the operator named another story:
 
@@ -301,6 +314,13 @@ Then, if criteria are still open or the operator named another story:
 
 Phase D follows the last batch in the same session. A session that resumes a story reads `## Handoff` first and numbers
 its batch after the one named there.
+
+**Artifact folder.** What a run leaves only to debug how it went (the log, token usage, captured output worth keeping)
+goes in `features/<story file name without .md>/` at the root of the main checkout, e.g. `features/007-checkout/`
+(`<artifacts>` in this file). It is never in a worktree, where it would go when the worktree is removed: from a worktree,
+the main checkout is the first line of `git worktree list`. `stories.mjs archive` and `usage.mjs` find it themselves and
+print the path. The folder ignores itself in git: never commit it, and put nothing there that a later story or CI needs.
+The story, its tests, `pending.json` and `approved.json` stay tracked where they are.
 
 **Read by section.** The story log is history: open it only to answer a question about a finished batch, with `grep`.
 Print criteria with `node .claude/atdd/scripts/stories.mjs ac <story>`, and find sections with `grep -n '^##'`, then read

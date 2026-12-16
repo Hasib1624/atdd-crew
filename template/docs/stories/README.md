@@ -27,8 +27,8 @@ they expect. Whoever changes a status edits only its frontmatter, then runs
 | `node .claude/atdd/scripts/stories.mjs check` | Frontmatter valid, `depends` present and acyclic, board up to date; with `paths.criteria` set, also that every criterion is owned by a story and copied text still matches. Exit 1 on errors |
 | `node .claude/atdd/scripts/stories.mjs board` | Regenerate the board from story frontmatter |
 | `node .claude/atdd/scripts/stories.mjs ac NNN` | Print a story's acceptance criteria |
-| `node .claude/atdd/scripts/stories.mjs archive NNN` | Move a finished batch's plan and implementation notes to `log/NNN.md`, so agents stop paying to read them. The skills run it at the end of each batch |
-| `node .claude/atdd/scripts/usage.mjs NNN` | Print a story's token usage and cost by agent, phase and step, and save it in `usage/NNN.jsonl` |
+| `node .claude/atdd/scripts/stories.mjs archive NNN` | Move a finished batch's plan and implementation notes to `features/<story>/log.md` (local, not in git), so agents stop paying to read them. The skills run it at the end of each batch |
+| `node .claude/atdd/scripts/usage.mjs NNN` | Print a story's token usage and cost by agent, phase and step, and save it in `features/<story>/usage.jsonl` (local, not in git) |
 
 ## Delivering a story (ATDD)
 

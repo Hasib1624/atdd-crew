@@ -6,12 +6,13 @@
 //   board  regenerate the board table in <paths.stories>/README.md from story frontmatter
 //   ac NNN print the acceptance criteria of a story: from paths.criteria when set, else the story's own
 //          "## Acceptance criteria" section
-//   archive NNN  move the text under "## Plan" and "## Implementation notes" to <paths.stories>/log/NNN.md, so that the
-//          agents of the next batch do not pay to read it
+//   archive NNN  move the text under "## Plan" and "## Implementation notes" to features/<story>/log.md (artifacts.mjs), so
+//          that the agents of the next batch do not pay to read it
 // Paths come from <root>/.claude/atdd/config.json (paths.stories, paths.requirements, paths.criteria).
 // `root` defaults to the nearest directory (from the cwd upwards) holding that config. Node built-ins only.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { artifacts, createArtifacts } from './artifacts.mjs';
 
 const CONFIG = '.claude/atdd/config.json';
 const STATUSES = ['todo', 'planned', 'in-progress', 'in-qa', 'done', 'blocked'];
@@ -253,7 +254,8 @@ function ac(id) {
 function archive(id) {
   const s = stories().find((x) => x.fm.id === String(id).padStart(3, '0'));
   if (!s) { console.error(`no story ${id}`); process.exit(1); }
-  const pointer = `Finished batches: [log/${s.fm.id}.md](log/${s.fm.id}.md)`;
+  const { rel, dir } = artifacts(root, s.file);
+  const pointer = `Finished batches: \`${rel}/log.md\` (local, not in git)`;
   const kept = [], moved = [];
   let section = null, fence = null;
   for (const line of s.text.split('\n')) {
@@ -267,18 +269,18 @@ function archive(id) {
   }
   if (fence) { console.error(`${s.file}: a code block is never closed, so its sections cannot be told apart. Nothing was changed.`); process.exit(1); }
   const text = moved
-    .map((m) => ({ ...m, body: m.lines.filter((l) => l !== pointer).join('\n').trim() }))
+    .map((m) => ({ ...m, body: m.lines.filter((l) => !l.startsWith('Finished batches: ')).join('\n').trim() }))
     .filter((m) => m.body.replace(/<!--[\s\S]*?-->/g, '').trim())
     .map((m) => `${m.heading}\n\n${m.body}\n`).join('\n');
   if (!text) { console.log(`story ${s.fm.id}: nothing to archive`); return; }
-  const log = join(storiesDir, 'log', `${s.fm.id}.md`);
-  mkdirSync(dirname(log), { recursive: true });
+  const log = join(dir, 'log.md');
+  createArtifacts(dir);
   // The log first: if the second write fails the text is in both files, never in neither.
   appendFileSync(log, `${existsSync(log) ? '\n' : `# Story ${s.fm.id}: finished batches\n\n`}${text}`);
   const file = join(storiesDir, s.file);
   const eol = readFileSync(file, 'utf8').includes('\r\n') ? '\r\n' : '\n';
   writeFileSync(file, kept.join(eol));
-  console.log(`story ${s.fm.id}: moved ${text.length} characters to log/${s.fm.id}.md`);
+  console.log(`story ${s.fm.id}: moved ${text.length} characters to ${log}`);
 }
 
 if (cmd === 'check') check();

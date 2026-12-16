@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, describe, it } from 'node:test';
@@ -197,7 +197,7 @@ describe('stories.mjs criteria-v3: the surface lives in frontmatter, not in the 
 
 describe('stories.mjs archive', () => {
   const FILE = 'docs/stories/001-a.md';
-  const LOG = 'docs/stories/log/001.md';
+  const LOG = 'features/001-a/log.md';
   const read = (root, rel) => readFileSync(join(root, rel), 'utf8');
   const body = (plan, notes) => `## Acceptance criteria\n- [x] 1a done\n- [ ] 2a open\n\n## Plan\n${plan}\n\n## Implementation notes\n${notes}\n\n## QA\n\n## Notes\nkeep me\n`;
 
@@ -217,6 +217,27 @@ describe('stories.mjs archive', () => {
     assert.equal(read(root, FILE), first); // one pointer to the log, not one per batch
     assert.match(stories(root, 'archive', '001').out, /nothing to archive/);
     assert.equal(read(root, LOG), log);
+  });
+
+  it('writes the log to the main checkout from a linked worktree, ignored by git, and it outlives the worktree', () => {
+    const root = project({}, { [FILE]: story('001', 'depends: []\n', body('step', 'Finished batches: [log/001.md](log/001.md)\nnote')) });
+    const git = (...args) => {
+      const r = spawnSync('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8' });
+      assert.equal(r.status, 0, r.stderr);
+      return r.stdout;
+    };
+    git('init', '-q');
+    git('add', '-A');
+    git('-c', 'commit.gpgsign=false', 'commit', '-qm', 'x');
+    git('worktree', 'add', '-q', '.claude/worktrees/w', '-b', 'w');
+    const wt = join(root, '.claude/worktrees/w');
+    assert.equal(stories(wt, 'archive', '001').status, 0);
+    assert.ok(!existsSync(join(wt, 'features')));
+    assert.match(read(wt, FILE), /^Finished batches: `features\/001-a\/log\.md`/m);
+    git('worktree', 'remove', '--force', '.claude/worktrees/w');
+    assert.match(read(root, LOG), /step[\s\S]*\nnote\n$/);
+    assert.doesNotMatch(read(root, LOG), /Finished batches/); // an older kit's pointer is not archived
+    assert.doesNotMatch(git('status', '--short', '-uall'), /features/);
   });
 
   it('keeps CRLF line endings, and changes nothing for an empty story, an unclosed code block or an unknown id', () => {

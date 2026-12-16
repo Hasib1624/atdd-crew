@@ -22,7 +22,7 @@ basis, say so. A wrong approval costs more than a question.
    `.claude/skills/acceptance-tdd/shared.md` §3.
 3. Never run anything that changes the repo. `git diff`, `git log`, `git status`,
    the `guard` command and read-only commands are fine. Do not run the `approve` command
-   in attended runs; the orchestrator does that on your APPROVE. You are a `reviewer` acting under the operator's delegation; limits are in
+   unless you hold the operator seat (below); without it only the human runs it. You are a `reviewer` acting under the operator's delegation; limits are in
    `.claude/atdd/roles.yaml`.
 
 ## Reply format

@@ -1,14 +1,16 @@
 #!/usr/bin/env node
 // Token usage of a story: node .claude/atdd/scripts/usage.mjs <NNN> [--summary] [--root <dir>]
 //   Reads Claude Code's own transcripts on this machine, prints tokens and their cost by agent, phase and step (--summary
-//   leaves out the steps), and saves one row per agent run in <paths.stories>/usage/<NNN>.jsonl: numbers and labels, no prompt text.
+//   leaves out the steps), and saves one row per agent run in features/<story>/usage.jsonl (artifacts.mjs): numbers
+//   and labels, no prompt text.
 //   A rerun updates the rows and keeps those whose transcript is gone.
 // An agent run belongs to the story named by its label, "<story> <batch or criterion> <phase> <step>" (shared.md §8), else
 // by the first story path in its prompt. The main session has no label: its requests count for the last agent called.
 // `root` defaults to the nearest directory (from the cwd upwards) holding .claude/atdd/config.json. Node built-ins only.
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
+import { artifacts, createArtifacts } from './artifacts.mjs';
 
 const CONFIG = '.claude/atdd/config.json';
 const LABEL = /^(\d{3}) (\S+) ([0A-D]) (\S.*)$/;
@@ -54,7 +56,8 @@ try {
   fail(`${CONFIG}: ${err.message}`, 2);
 }
 const storiesDir = join(root, storiesPath);
-if (!existsSync(storiesDir) || !readdirSync(storiesDir).some((f) => f.startsWith(`${story}-`) && f.endsWith('.md'))) fail(`no story ${story} in ${storiesPath}`);
+const storyFile = existsSync(storiesDir) && readdirSync(storiesDir).find((f) => f.startsWith(`${story}-`) && f.endsWith('.md'));
+if (!storyFile) fail(`no story ${story} in ${storiesPath}`);
 
 const STORY_PATH = new RegExp(`${storiesPath.replace(/^\.\/|\/+$/g, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/(\\d{3})-`);
 /** The story, batch, phase and step of an agent call, or null when it names no story. */
@@ -157,20 +160,20 @@ for (const file of sessions) {
 }
 if (runs && ![...rows.values()].some((r) => r.agent === 'orchestrator')) console.error('warn  no tokens found for the main session; the totals cover the agents only');
 
-const rel = `${storiesPath}/usage/${story}.jsonl`;
-const saved = join(storiesDir, 'usage', `${story}.jsonl`);
+const { dir: savedDir } = artifacts(root, storyFile);
+const saved = join(savedDir, 'usage.jsonl');
 if (existsSync(saved)) {
   readFileSync(saved, 'utf8').split('\n').forEach((line, i) => {
     if (!line.trim()) return;
     let old;
-    try { old = JSON.parse(line); } catch (err) { fail(`${rel}:${i + 1}: ${err.message}. Nothing was saved.`); }
+    try { old = JSON.parse(line); } catch (err) { fail(`${saved}:${i + 1}: ${err.message}. Nothing was saved.`); }
     if (!(rows.get(old.id)?.requests >= old.requests)) rows.set(old.id, old);
   });
 }
 if (!rows.size) fail(`no agent runs found for story ${story} (looked in ${projects} for sessions started in ${bases.join(' or ')})`);
 const all = [...rows.values()].sort((a, b) => String(a.at).localeCompare(String(b.at)));
 if (runs) {
-  mkdirSync(dirname(saved), { recursive: true });
+  createArtifacts(savedDir);
   writeFileSync(saved, all.map((r) => `${JSON.stringify(r)}\n`).join(''));
 }
 
@@ -190,7 +193,7 @@ function table(title, name) {
     console.log(`| ${key} | ${cells.join(' | ')} |`);
   }
 }
-console.log(`Story ${story} tokens (${runs ? `saved in ${rel}` : `from ${rel}; no transcripts left on this machine`})\nCost is at Claude API list prices; a subscription plan does not bill this way.`);
+console.log(`Story ${story} tokens (${runs ? `saved in ${saved}` : `from ${saved}; no transcripts left on this machine`})\nCost is at Claude API list prices; a subscription plan does not bill this way.`);
 if (all.some((r) => r.unpriced)) console.error('warn  some requests used a model without a known price (shown as "+ ?"); add it to PRICES in usage.mjs');
 table('Agent', (r) => r.agent);
 table('Phase', (r) => PHASES[r.phase]);

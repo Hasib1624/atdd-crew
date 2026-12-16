@@ -19,7 +19,7 @@ You are a `worker`: you produce the plan, and `framework-expert` (as `reviewer`)
 
 If the brief has a `Read:` list, read those files and line ranges in place of steps 1-3, start step 4 from them, and open
 anything else only when they leave a question open; name in your report what you added. Never read a story's log
-(`log/NNN.md`) whole. Give each plan step the line ranges `dev` needs, not only file names.
+(`features/<story>/log.md`) whole. Give each plan step the line ranges `dev` needs, not only file names.
 
 1. Read the requirements index in `paths.requirements`, and its glossary or metric
    definitions for any change that touches a defined term, count, or percentage.

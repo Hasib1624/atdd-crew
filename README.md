@@ -123,10 +123,12 @@ Fix what `doctor` reports. In Claude Code, run `/acceptance-tdd-batch <story-id>
 | See the backlog | `node .claude/atdd/scripts/stories.mjs board`, which updates the table in `docs/stories/README.md` |
 | Print a story's criteria | `node .claude/atdd/scripts/stories.mjs ac <id>` |
 | Continue a story with criteria left | Start a new session and run the same command again; the story's `## Handoff` carries the state. A fresh session per batch costs less than one long one |
-| Read what an earlier batch did | `docs/stories/log/<id>.md`: its plan and implementation notes |
-| See where a story's tokens and dollars went | `node .claude/atdd/scripts/usage.mjs <id>`: by agent, phase and step, saved in `docs/stories/usage/<id>.jsonl` |
+| Read what an earlier batch did | `features/<story>/log.md`: its plan and implementation notes |
+| See where a story's tokens and dollars went | `node .claude/atdd/scripts/usage.mjs <id>`: by agent, phase and step, saved in `features/<story>/usage.jsonl` |
 | Check the freeze | `node .claude/atdd/scripts/verify-guard.mjs check` |
 | Run unattended | Hand the seat to the `operator` agent (below) |
+
+`features/<story>/` holds what a run leaves for debugging. It is named after the story file, sits at the root of your main checkout even when the story runs in a worktree, and ignores itself in git.
 
 Work on a short-lived branch and merge it through a pull request. The trust check only runs on pull requests.
 
@@ -142,6 +144,8 @@ The operator is a seat, not a person. Who holds it is set in `.claude/atdd/opera
 - it answers questions from its memory (`.claude/agent-memory/operator/`);
 - it edits waivers, skills and any agent's memory;
 - it may push and merge.
+
+To use an agent of your own name, copy `.claude/agents/operator.md` to `.claude/agents/<name>.md`, change its `name:` line, and put `<name>` in the seat file. Its memory is then `.claude/agent-memory/<name>/`.
 
 When you correct it, it records the correction. Set the seat back to `"human"` and it loses every operator right at once.
 
