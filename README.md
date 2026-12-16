@@ -78,10 +78,12 @@ Fix what `doctor` reports. In Claude Code, run `/acceptance-tdd-batch <story-id>
 - Copies the kit into your repo.
 - Never overwrites a file you already have. `--force` replaces kit files and keeps your old version as `<file>.orig`.
 - Never replaces these, even with `--force`: `config.json`, `operator-seat.json`, `docs/stories/README.md` and the operator agent's memory.
-- Merges three entries into `.claude/settings.json`:
+- Merges these entries into `.claude/settings.json`:
   - a deny rule on the approval manifest;
   - the seat hook;
-  - a compaction hook that keeps story state when Claude Code compacts the conversation.
+  - a compaction hook that keeps story state when Claude Code compacts the conversation;
+  - `autoCompactWindow: 200000`, so a long run does not re-read a huge conversation on every request (unless you set it);
+  - `CLAUDE_CODE_FORK_SUBAGENT: "0"` under `env`, so the orchestrator can wait for an agent instead of ending its turn after each one (unless you set it). This turns off Claude Code's fork mode in the project.
 - `--dry-run` shows what it would do (no `--ref` needed for a preview).
 
 ## Set up
@@ -120,6 +122,8 @@ Fix what `doctor` reports. In Claude Code, run `/acceptance-tdd-batch <story-id>
 | Approve tests the crew has shown you | Run the `approve` command in your own terminal (`commands.approve`); add `--yes` when an already-approved file changed |
 | See the backlog | `node .claude/atdd/scripts/stories.mjs board`, which updates the table in `docs/stories/README.md` |
 | Print a story's criteria | `node .claude/atdd/scripts/stories.mjs ac <id>` |
+| Continue a story with criteria left | Start a new session and run the same command again; the story's `## Handoff` carries the state. A fresh session per batch costs less than one long one |
+| Read what an earlier batch did | `docs/stories/log/<id>.md`: its plan and implementation notes |
 | See where a story's tokens and dollars went | `node .claude/atdd/scripts/usage.mjs <id>`: by agent, phase and step, saved in `docs/stories/usage/<id>.jsonl` |
 | Check the freeze | `node .claude/atdd/scripts/verify-guard.mjs check` |
 | Run unattended | Hand the seat to the `operator` agent (below) |
@@ -233,7 +237,7 @@ In your repo:
 ```
 node .claude/atdd/scripts/verify-guard.mjs check [--strict]
 node .claude/atdd/scripts/verify-guard.mjs approve-acceptance [--yes]   terminal, or the seat agent
-node .claude/atdd/scripts/stories.mjs check | board | ac <id>
+node .claude/atdd/scripts/stories.mjs check | board | ac <id> | archive <id>
 node .claude/atdd/scripts/usage.mjs <id> [--summary]
 ```
 

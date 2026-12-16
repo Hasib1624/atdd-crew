@@ -54,9 +54,13 @@ function targetDir(arg) {
   return dir;
 }
 
-/** Adds the deny rules, the seat hook and the PreCompact hook to a settings object without duplicating or dropping anything. */
+/** Adds the deny rules, the hooks and, where unset, the two token-saving settings to a settings object without duplicating or dropping anything. */
 function mergeSettings(settings) {
   const out = { ...settings };
+  // Token cost: compact a long run at 200K, and (fork mode off) let the orchestrator wait for an agent instead of ending
+  // its turn after each one. A value the user already has stays.
+  out.autoCompactWindow ??= 200_000;
+  out.env = { CLAUDE_CODE_FORK_SUBAGENT: '0', ...out.env };
   // Edit rules cover every file-editing tool; Claude Code warns on a Write(path) rule, so an older install's one is dropped.
   const deny = [`Edit(${MANIFEST})`];
   out.permissions = { ...out.permissions };

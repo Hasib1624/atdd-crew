@@ -46,7 +46,8 @@ roles:
       - change story status and the board
       - commit once per criterion once the operator approves the commit
       - create worktrees; run tests, guard, typecheck and lint
-      - record decisions under `## Implementation notes`
+      - record decisions under `## Implementation notes`, and at the end of a batch move them and the plan to the story's
+        log (`stories.mjs archive`) and write `## Handoff`
     may_not:
       - write tests or product code
       - run the `approve` command (only the operator does; the hook blocks the main session)

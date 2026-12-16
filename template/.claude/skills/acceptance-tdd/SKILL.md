@@ -31,7 +31,8 @@ if `dev` needs a new fixture, route that request to `qa`.
 Each agent starts cold. Every prompt must carry the story path, the criterion
 text verbatim, file paths produced so far, and the exact test command. `dev` runs
 on a smaller, faster model: give it one plan step at a time (see `shared.md` §6).
-Label every Agent call as `shared.md` §8 says.
+Label every Agent call as `shared.md` §8 says, and keep the context small as its §9 says
+(a `Read:` list in each prompt, a new session after every three criteria).
 
 ## 0. Resolve the target
 
@@ -47,7 +48,7 @@ pasted requirement.
 - Pasted requirement or requirement ID with no story: ask `product` to create a
   story for it (per the README in `paths.stories`), then continue with that file. The
   loop needs a story file to record plan and progress.
-- Read the story, its requirement and acceptance IDs, the matching criteria
+- Read the story (`## Handoff` first, if it has one; never its log), its requirement and acceptance IDs, the matching criteria
   (in `paths.criteria` if set, otherwise in the story file), and the project's stack as
   listed in `paths.conventions`.
 - Record the exact commands from `commands`: one test file (derived from the
@@ -175,6 +176,8 @@ covered by the regression run after it and the check in §5. A refactor that bre
 - Set `in-qa` only when all criteria are checked (§7 below).
 - Add a line under `## Implementation notes`: criterion, tests added, red output, files
   touched.
+- After every third criterion, and after the last one, archive the plan and notes, write the handoff, commit, and then
+  stop or carry on, as `shared.md` §9 says.
 - Go back to §1. When every criterion is checked, run the full suite
   (`commands.test`, plus `commands.ui` if set) once (a regression outside the story is **Gate
   G6**), set the story to `in-qa`, and invoke `qa` to verify the whole story against its criteria as its agent
@@ -236,7 +239,7 @@ evidence (output, file and line), and the options. Gate codes (G0-G7) are intern
 
 ## Final report
 
-Print this when the story is done or the loop stops at a gate:
+Print this when the story is done, or the loop stops at a gate or for a new session:
 
 ```
 Story <id> <title>: <status>
@@ -244,5 +247,6 @@ Criteria done: k/n  [list: criterion k -> acceptance test path]
 Tests added: <a> acceptance, <u> unit, <i> integration
 Full suite: pass | fail (<failing tests>)  typecheck: pass|fail|skipped  lint: pass|fail|skipped
 Tokens: <the Agent table of usage.mjs>  (only when the story is done)
+Next: <the command to run in a new session>  (only when criteria are still open)
 Open questions / gates: <gate name, question, where it is recorded>  (or "none")
 ```

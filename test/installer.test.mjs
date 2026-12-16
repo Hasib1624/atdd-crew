@@ -45,6 +45,8 @@ describe('init', () => {
     }
     assert.equal(s.hooks.PreCompact.length, 1);
     assert.match(s.hooks.PreCompact[0].hooks[0].command, /When compacting, keep/);
+    assert.equal(s.autoCompactWindow, 200000);
+    assert.deepEqual(s.env, { CLAUDE_CODE_FORK_SUBAGENT: '0' });
     assert.match(r.out, /Next steps/);
   });
 
@@ -167,12 +169,16 @@ describe('init', () => {
     const d = target();
     put(d, '.claude/settings.json', JSON.stringify({
       model: 'sonnet',
+      autoCompactWindow: 300000,
+      env: { CLAUDE_CODE_FORK_SUBAGENT: '1', MINE: 'x' },
       permissions: { allow: ['Bash(ls)'], deny: ['Read(.env)', 'Write(.claude/atdd/approved.json)'] },
       hooks: { PreCompact: [{ hooks: [{ type: 'command', command: 'echo mine' }] }], PreToolUse: [{ matcher: 'Read', hooks: [] }], Stop: [{ hooks: [] }] },
     }));
     assert.equal(cli('init', d).status, 0);
     const s = settings(d);
     assert.equal(s.model, 'sonnet');
+    assert.equal(s.autoCompactWindow, 300000);
+    assert.deepEqual(s.env, { CLAUDE_CODE_FORK_SUBAGENT: '1', MINE: 'x' });
     assert.deepEqual(s.permissions.allow, ['Bash(ls)']);
     assert.deepEqual(s.permissions.deny, ['Read(.env)', 'Edit(.claude/atdd/approved.json)']);
     assert.equal(s.hooks.PreToolUse.length, 2);

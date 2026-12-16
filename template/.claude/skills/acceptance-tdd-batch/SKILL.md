@@ -20,10 +20,12 @@ plan review, framework problems).
 Each agent starts cold. Every prompt carries the story path, criterion text
 verbatim, file paths produced so far, and the exact test command. `dev` runs on a
 smaller model: give it ONE plan step at a time with explicit files and the test to
-make pass, never the whole plan. Label every Agent call as `../acceptance-tdd/shared.md` §8 says.
+make pass, never the whole plan. Label every Agent call as `../acceptance-tdd/shared.md` §8 says,
+and keep the context small as its §9 says (a `Read:` list in each prompt, one batch per session).
 
 Scope is one story. If the operator names several stories, run them
-in order, one at a time, and finish each (phases A–C; D only after the last batch) before the next. If
+in order, one at a time, and finish each (phases A–C; D only after the last batch) before the next, starting a new
+session where `shared.md` §9 says so. If
 `paths.dsl` has no DSL yet (a fresh codebase), the first story is a
 G0 gate and runs alone before the rest.
 
@@ -39,8 +41,8 @@ G0 gate and runs alone before the rest.
   drivers the batch needs to add. A batch has at most 3 open criteria, adds no
   new protocol driver or harness change, and adds at most 2 new DSL methods, each
   listed for G7. If the story has more than 3 open criteria, split it into
-  consecutive batches of up to 3 and run each batch through phases A–C; phase D
-  runs once per story after the last batch.
+  consecutive batches of up to 3 and run each batch through phases A–C, one batch per
+  session (`shared.md` §9); phase D runs once per story after the last batch.
   If a batch cannot fit these limits (for example, a criterion needs a new driver
   or harness change), ask the operator before using `acceptance-tdd`.
 - **Surface.** A criterion with no `surface` is **G1**. `api` and `cli`
@@ -53,7 +55,7 @@ G0 gate and runs alone before the rest.
 - Story reference (an id, a number, a path, or a title): find the story file in `paths.stories`;
   none matches, stop and ask. Pasted requirement with no story: `product` creates
   one per the README in `paths.stories`.
-- Read the story, its requirement and acceptance IDs, the matching criteria
+- Read the story (`## Handoff` first, if it has one; never its log), its requirement and acceptance IDs, the matching criteria
   (in `paths.criteria` if set, otherwise in the story file), and the project's stack as
   listed in `paths.conventions`.
 - Record the exact commands from `commands`: one test file (derived from the
@@ -174,6 +176,9 @@ criteria each sha256), and
 run the full suite (`commands.test`), `commands.typecheck` and `commands.lint` once (empty commands are skipped); a regression outside this
 story's tests is **Gate G6** (don't let `dev` change that test).
 
+**When the batch's last criterion is checked off**, archive its plan and notes, write the handoff, commit, and then stop or
+carry on, as `../acceptance-tdd/shared.md` §9 says.
+
 **Acceptance test needs correcting.** Follow `../acceptance-tdd/shared.md` §4.
 
 If all steps for a criterion are done and its acceptance test is red, give the
@@ -236,5 +241,6 @@ Tests added: <a> acceptance, <u> unit, <i> integration
 Full suite: pass | fail (<failing tests>)  typecheck: pass|fail|skipped  lint: pass|fail|skipped
 Acceptance tests corrected after freeze: <n and reasons> (or "none")
 Tokens: <the Agent table of usage.mjs>  (only when the story is done)
+Next: <the command to run in a new session>  (only when criteria are still open)
 Open questions / gates: <gate name, question, where recorded>  (or "none")
 ```

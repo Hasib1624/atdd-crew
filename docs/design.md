@@ -35,7 +35,7 @@ atdd-crew/
         approvals.log       not shipped; created by the guard on first approval
         scripts/
           verify-guard.mjs  guard: check + approve-acceptance
-          stories.mjs       backlog: check + board + ac NNN
+          stories.mjs       backlog: check + board + ac NNN + archive NNN
           usage.mjs         a story's tokens and cost by agent, phase and step, from Claude Code's transcripts
   test/                     node --test files for the guard, stories script and installer
 ```
@@ -170,7 +170,8 @@ node bin/atdd-crew.mjs verify-commits [target-dir] (--base <ref> [--head <ref>] 
   (creates it if missing, preserves everything else, no duplicates on re-run):
   `permissions.deny` gets `Edit(.claude/atdd/approved.json)` (which covers every file-editing tool; an older
   `Write(...)` entry is removed); `hooks.PreToolUse` gets the seat hook, and `hooks.PostToolUse` and `hooks.PostToolUseFailure` get it for Bash; `hooks.PreCompact` gets the keep/drop
-  echo hook from the source. Prints next steps (edit config, wire pending exclusion,
+  echo hook from the source; `autoCompactWindow` (200000) and `env.CLAUDE_CODE_FORK_SUBAGENT` (`"0"`, so the orchestrator
+  can wait for an agent) are set only when missing. Prints next steps (edit config, wire pending exclusion,
   write a first story, run `/acceptance-tdd-batch <id>`).
 - `doctor`: checks config parses, configured paths exist, commands are set, seat file
   valid; prints one line per problem, exit 1 on any.

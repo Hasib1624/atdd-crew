@@ -194,3 +194,43 @@ describe('stories.mjs criteria-v3: the surface lives in frontmatter, not in the 
     assert.equal(r.status, 0, r.out);
   });
 });
+
+describe('stories.mjs archive', () => {
+  const FILE = 'docs/stories/001-a.md';
+  const LOG = 'docs/stories/log/001.md';
+  const read = (root, rel) => readFileSync(join(root, rel), 'utf8');
+  const body = (plan, notes) => `## Acceptance criteria\n- [x] 1a done\n- [ ] 2a open\n\n## Plan\n${plan}\n\n## Implementation notes\n${notes}\n\n## QA\n\n## Notes\nkeep me\n`;
+
+  it('moves each finished batch to the log, in order, and leaves the rest of the story alone', () => {
+    const root = project({}, { [FILE]: story('001', 'depends: []\n', body('### Criterion 1a\nstep one', 'red output:\n```\n## QA\nnot a heading\n```')) });
+    const r = stories(root, 'archive', '1');
+    assert.equal(r.status, 0, r.out);
+    const first = read(root, FILE);
+    assert.doesNotMatch(first, /step one|red output|not a heading/);
+    assert.match(first, /- \[x\] 1a done\n- \[ \] 2a open/);
+    assert.match(first, /## QA\n\n## Notes\nkeep me\n$/);
+
+    writeFileSync(join(root, FILE), first.replace('## Implementation notes', 'step two\n\n## Implementation notes'));
+    assert.equal(stories(root, 'archive', '001').status, 0);
+    const log = read(root, LOG);
+    assert.match(log, /## Plan\n\n### Criterion 1a\nstep one\n\n## Implementation notes\n\nred output:\n```\n## QA\nnot a heading\n```\n[\s\S]*## Plan\n\nstep two\n$/);
+    assert.equal(read(root, FILE), first); // one pointer to the log, not one per batch
+    assert.match(stories(root, 'archive', '001').out, /nothing to archive/);
+    assert.equal(read(root, LOG), log);
+  });
+
+  it('keeps CRLF line endings, and changes nothing for an empty story, an unclosed code block or an unknown id', () => {
+    const crlf = project({}, { [FILE]: story('001', '', body('step', 'note')).replaceAll('\n', '\r\n') });
+    assert.equal(stories(crlf, 'archive', '001').status, 0);
+    assert.doesNotMatch(read(crlf, FILE), /[^\r]\n/);
+
+    const empty = story('001', '', body('<!-- dev-planner -->', '<!-- dev -->'));
+    const open = story('001', '', body('```\nstep', 'note'));
+    for (const [text, status] of [[empty, 0], [open, 1]]) {
+      const root = project({}, { [FILE]: text });
+      assert.equal(stories(root, 'archive', '001').status, status);
+      assert.equal(read(root, FILE), text);
+    }
+    assert.equal(stories(crlf, 'archive', '009').status, 1);
+  });
+});

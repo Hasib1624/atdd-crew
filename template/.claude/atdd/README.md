@@ -4,7 +4,7 @@ Two orchestrators deliver a story test-first. Roles (operator, orchestrator, age
 
 | Skill | Outer cycle | Use when |
 |---|---|---|
-| `acceptance-tdd-batch` | One story, batches of up to 3 criteria | Default for any story |
+| `acceptance-tdd-batch` | One story, batches of up to 3 criteria, a new session per batch | Default for any story |
 | `acceptance-tdd` | One criterion | You ask for it by name, or a batch fails eligibility |
 
 ## Roles and agents
@@ -64,7 +64,8 @@ flowchart TD
     C2 -- more steps --> C1
     C2 -- criterion done --> C3[Acceptance test green x3, tick AC, run all projects]
     C3 --> M{More batches?}
-    M -- yes --> A
+    M -- yes --> H[Archive plan and notes, write handoff<br/>human seat: new session]
+    H --> A
     M -- no --> D[D: full suite, typecheck, lint<br/>story in-qa, qa verifies]
     D --> DONE([done, or bugs reopen a criterion])
 ```

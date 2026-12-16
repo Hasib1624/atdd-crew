@@ -1,14 +1,16 @@
 #!/usr/bin/env node
-// Backlog tooling: node .claude/atdd/scripts/stories.mjs <check|board|ac NNN> [--root <dir>]
+// Backlog tooling: node .claude/atdd/scripts/stories.mjs <check|board|ac NNN|archive NNN> [--root <dir>]
 //   check  every story has id (= filename prefix), status, priority and depends (acyclic, known ids); the board in
 //          <paths.stories>/README.md is current. With paths.criteria set: every numbered criterion in that file is owned
 //          by a story, cited numbers exist, copied criterion text matches, slice labels are valid.
 //   board  regenerate the board table in <paths.stories>/README.md from story frontmatter
 //   ac NNN print the acceptance criteria of a story: from paths.criteria when set, else the story's own
 //          "## Acceptance criteria" section
+//   archive NNN  move the text under "## Plan" and "## Implementation notes" to <paths.stories>/log/NNN.md, so that the
+//          agents of the next batch do not pay to read it
 // Paths come from <root>/.claude/atdd/config.json (paths.stories, paths.requirements, paths.criteria).
 // `root` defaults to the nearest directory (from the cwd upwards) holding that config. Node built-ins only.
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 
 const CONFIG = '.claude/atdd/config.json';
@@ -248,7 +250,39 @@ function ac(id) {
   for (const n of s.acceptance) console.log(`### AC ${n}\n${acs.get(n)?.rawText ?? '(missing)'}\n`);
 }
 
+function archive(id) {
+  const s = stories().find((x) => x.fm.id === String(id).padStart(3, '0'));
+  if (!s) { console.error(`no story ${id}`); process.exit(1); }
+  const pointer = `Finished batches: [log/${s.fm.id}.md](log/${s.fm.id}.md)`;
+  const kept = [], moved = [];
+  let section = null, fence = null;
+  for (const line of s.text.split('\n')) {
+    const mark = line.match(/^\s*(`{3,}|~{3,})/)?.[1];
+    if (!fence && /^## /.test(line)) {
+      section = /^## (?:Plan|Implementation notes)\s*$/.test(line) ? { heading: line, lines: [] } : null;
+      if (section) moved.push(section);
+      kept.push(line, ...(section ? [pointer, ''] : []));
+    } else (section?.lines ?? kept).push(line);
+    if (fence ? mark?.startsWith(fence) : mark) fence = fence ? null : mark; // a "## " inside a code block is not a heading
+  }
+  if (fence) { console.error(`${s.file}: a code block is never closed, so its sections cannot be told apart. Nothing was changed.`); process.exit(1); }
+  const text = moved
+    .map((m) => ({ ...m, body: m.lines.filter((l) => l !== pointer).join('\n').trim() }))
+    .filter((m) => m.body.replace(/<!--[\s\S]*?-->/g, '').trim())
+    .map((m) => `${m.heading}\n\n${m.body}\n`).join('\n');
+  if (!text) { console.log(`story ${s.fm.id}: nothing to archive`); return; }
+  const log = join(storiesDir, 'log', `${s.fm.id}.md`);
+  mkdirSync(dirname(log), { recursive: true });
+  // The log first: if the second write fails the text is in both files, never in neither.
+  appendFileSync(log, `${existsSync(log) ? '\n' : `# Story ${s.fm.id}: finished batches\n\n`}${text}`);
+  const file = join(storiesDir, s.file);
+  const eol = readFileSync(file, 'utf8').includes('\r\n') ? '\r\n' : '\n';
+  writeFileSync(file, kept.join(eol));
+  console.log(`story ${s.fm.id}: moved ${text.length} characters to log/${s.fm.id}.md`);
+}
+
 if (cmd === 'check') check();
 else if (cmd === 'board') board();
 else if (cmd === 'ac' && arg) ac(arg);
-else { console.error('usage: stories.mjs <check|board|ac NNN> [--root <dir>]'); process.exit(2); }
+else if (cmd === 'archive' && arg) archive(arg);
+else { console.error('usage: stories.mjs <check|board|ac NNN|archive NNN> [--root <dir>]'); process.exit(2); }

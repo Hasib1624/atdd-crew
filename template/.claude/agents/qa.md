@@ -13,6 +13,10 @@ numbers are right and the behavior matches the spec. The spec in
 
 ## Before testing
 
+If the brief has a `Read:` list, read those files and line ranges in place of steps 1-3, and open anything else only when
+they leave a question open; name in your report what you added. The criterion and the requirement text stay your oracle: if
+the list leaves out the requirement behind a criterion, find it yourself. Never read a story's log (`log/NNN.md`) whole.
+
 1. Read the requirements index in `paths.requirements`, its glossary or normative
    definitions, and the acceptance criteria (in the story, or in `paths.criteria` when set).
 2. For the feature under test, read its topic file and every criterion the index

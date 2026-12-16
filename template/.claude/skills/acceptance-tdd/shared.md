@@ -189,7 +189,8 @@ gets no acceptance test. `dev` writes its unit tests in the plan step that needs
 them, red then green, under the dev brief's rules (§6); they are reviewed with the
 plan at G4. After each internal step's REFACTOR, the orchestrator adds each unit test file that step touched to
 `<paths.acceptanceTests>/internal.json` (a JSON list of repo paths) and asks the operator to approve; from then on the
-guard freezes them like acceptance tests. Prefer routing an internal criterion through an `api` or `cli` surface when
+guard freezes them like acceptance tests. The sha256 lines of earlier batches are in the story log
+(`grep -E '[0-9a-f]{64}' <paths.stories>/log/<story>.md`); re-check those too. Prefer routing an internal criterion through an `api` or `cli` surface when
 it has a user-visible effect. Later steps must not edit them without a new plan step and a re-approval. Module names, file paths and export
 signatures belong in the story's `## Plan`, not in the criterion text, and so does the surface: in a
 `format: criteria-v3` story it sits in the frontmatter (`surfaces: [1a=api, 2=internal]`), so the criterion says what
@@ -276,3 +277,43 @@ repeated runs show up as retries. A call that fits no step (a question, a framew
 When the story is verified, run `node .claude/atdd/scripts/usage.mjs <story> --summary`. It reads Claude Code's
 transcripts on this machine and saves `<paths.stories>/usage/<story>.jsonl`; include that file in the story's last
 commit. If it fails, say so in the report and carry on: it never blocks a story.
+
+## 9. Keeping the context small
+
+Most of a story's cost is context that is loaded and read again on every request, not text written. So:
+
+**One batch per session.** A batch ends when its last criterion is checked off (in `acceptance-tdd`, a batch is three
+criteria). At the batch's last criterion, before its commit:
+
+1. Run `node .claude/atdd/scripts/stories.mjs archive <story>`. It moves the text under `## Plan` and
+   `## Implementation notes` to `<paths.stories>/log/<story>.md`. Never copy or retype that text yourself.
+2. If criteria are still open, write `## Handoff` in the story (above `## Notes`), replacing the previous one, in at most
+   15 lines: the finished batch's number, the criteria of the next batch, DSL methods and fixtures it can reuse (file and
+   name), environment quirks, the regression run time, and open questions. A fresh session knows only what is written down.
+   With no open criteria, delete the section.
+3. Commit as §7 says, with the story and the log in the commit.
+
+Then, if criteria are still open or the operator named another story:
+
+- **Human seat:** stop. Report what is done and ask the operator to start a new session with the same command
+  (`/acceptance-tdd-batch <story>` or `/acceptance-tdd <story>`).
+- **Agent seat, or the operator is away:** carry on in this session; Claude Code compacts it at `autoCompactWindow`.
+
+Phase D follows the last batch in the same session. A session that resumes a story reads `## Handoff` first and numbers
+its batch after the one named there.
+
+**Read by section.** The story log is history: open it only to answer a question about a finished batch, with `grep`.
+Print criteria with `node .claude/atdd/scripts/stories.mjs ac <story>`, and find sections with `grep -n '^##'`, then read
+only those lines.
+
+**Give every agent a reading list.** Each prompt to `qa`, `dev-planner` and `framework-expert` carries a `Read:` list: one
+line per file with its line range or heading and why it matters, e.g. `docs/conventions.md 120-180 (route layout)`. Find the
+ranges with `grep -n`; do not read the files to write the list. It covers the requirement and glossary entries behind the
+criterion, the conventions that apply, the DSL functions to reuse and the code being changed. Paste short failure output
+instead of naming a log file. The list is where to start, not a limit: an agent that needs more reads it and says what.
+
+**Wait for agents.** Run an agent in the foreground and wait for its result. When the Agent tool offers
+`run_in_background`, set it to `false`, except for agents run in parallel. If it only runs agents in the background, end
+the turn with one short line.
+
+**Short output.** Join the checks of a step in one shell command, and print only failures and totals (`| tail -n 20`).
