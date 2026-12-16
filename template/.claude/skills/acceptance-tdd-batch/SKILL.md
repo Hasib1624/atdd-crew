@@ -20,7 +20,7 @@ plan review, framework problems).
 Each agent starts cold. Every prompt carries the story path, criterion text
 verbatim, file paths produced so far, and the exact test command. `dev` runs on a
 smaller model: give it ONE plan step at a time with explicit files and the test to
-make pass, never the whole plan.
+make pass, never the whole plan. Label every Agent call as `../acceptance-tdd/shared.md` §8 says.
 
 Scope is one story. If the operator names several stories, run them
 in order, one at a time, and finish each (phases A–C; D only after the last batch) before the next. If
@@ -194,6 +194,8 @@ If `commands.mutation` is set, run it once on the story's production code after 
 code the story added means a behaviour no test pins down: show the operator the mutant and the criterion it belongs to;
 the fix is a sharper acceptance test (`qa`, through G7) or a criterion question (G1), never deleting the code.
 
+Once the story is `done`, save its token usage (`../acceptance-tdd/shared.md` §8).
+
 ## Gates (stop and ask the operator)
 
 Questions and gates go to the delegated agent first, as `../acceptance-tdd/shared.md` §2b says; only its `ESCALATE` or the §2b exceptions reach the operator.
@@ -233,5 +235,6 @@ Criteria done: k/n  [list: criterion k -> acceptance test path]
 Tests added: <a> acceptance, <u> unit, <i> integration
 Full suite: pass | fail (<failing tests>)  typecheck: pass|fail|skipped  lint: pass|fail|skipped
 Acceptance tests corrected after freeze: <n and reasons> (or "none")
+Tokens: <the Agent table of usage.mjs>  (only when the story is done)
 Open questions / gates: <gate name, question, where recorded>  (or "none")
 ```

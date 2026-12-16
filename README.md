@@ -44,7 +44,7 @@ An AI agent asked to make a failing test pass will sometimes change the test ins
 | `framework-expert` agent | `.claude/agents/` | Owns your conventions doc, reviews plans |
 | `operator` agent | `.claude/agents/` | Optional stand-in for you at approval gates; learns from your corrections |
 | `roles.yaml`, `config.json` | `.claude/atdd/` | Who may do what; your paths and commands |
-| `verify-guard.mjs`, `stories.mjs`, `seat-hook.mjs` | `.claude/atdd/scripts/` | The freeze, the story board, the per-call permission hook |
+| `verify-guard.mjs`, `stories.mjs`, `seat-hook.mjs`, `usage.mjs` | `.claude/atdd/scripts/` | The freeze, the story board, the per-call permission hook, token usage |
 | `atdd.yml`, `atdd-trust.yml` | `.github/workflows/` | Tests on every push; the trust check on every pull request |
 
 The workflow diagrams and the list of gates are in [template/.claude/atdd/README.md](template/.claude/atdd/README.md).
@@ -120,6 +120,7 @@ Fix what `doctor` reports. In Claude Code, run `/acceptance-tdd-batch <story-id>
 | Approve tests the crew has shown you | Run the `approve` command in your own terminal (`commands.approve`); add `--yes` when an already-approved file changed |
 | See the backlog | `node .claude/atdd/scripts/stories.mjs board`, which updates the table in `docs/stories/README.md` |
 | Print a story's criteria | `node .claude/atdd/scripts/stories.mjs ac <id>` |
+| See where a story's tokens and dollars went | `node .claude/atdd/scripts/usage.mjs <id>`: by agent, phase and step, saved in `docs/stories/usage/<id>.jsonl` |
 | Check the freeze | `node .claude/atdd/scripts/verify-guard.mjs check` |
 | Run unattended | Hand the seat to the `operator` agent (below) |
 
@@ -233,6 +234,7 @@ In your repo:
 node .claude/atdd/scripts/verify-guard.mjs check [--strict]
 node .claude/atdd/scripts/verify-guard.mjs approve-acceptance [--yes]   terminal, or the seat agent
 node .claude/atdd/scripts/stories.mjs check | board | ac <id>
+node .claude/atdd/scripts/usage.mjs <id> [--summary]
 ```
 
 ## Configuration
@@ -274,6 +276,8 @@ node .claude/atdd/scripts/stories.mjs check | board | ac <id>
 - The hook reads shell commands as text. It cannot see a script an agent wrote, or a path built at run time. CI catches what those change.
 - `approvals.log` records who approved, but `by: "terminal"` is a claim, not proof. Signed commits in CI are the proof.
 - Removing the seat hook or the deny rule from `.claude/settings.json` fails `check` until you re-approve. Other settings changes do not.
+- `usage.mjs` reads Claude Code's local transcripts, so it sees only runs made on your machine, and a Claude Code update may change their format. Run it before old transcripts are deleted. The main session's tokens are split by phase approximately: each request counts for the last agent called, so later unrelated work in the same session counts too.
+- Its dollar figures use the Claude API list prices written in the script, so they are not what a subscription plan, Bedrock or Vertex bills. Update `PRICES` when a price changes; a model without a price shows as `+ ?`.
 - The GitHub side and Windows have not been tested end to end.
 - If your stories README already exists, `init` keeps it. Add the `<!-- board:start ... -->` and `<!-- board:end -->` markers from `template/docs/stories/README.md` before running `stories.mjs board`.
 

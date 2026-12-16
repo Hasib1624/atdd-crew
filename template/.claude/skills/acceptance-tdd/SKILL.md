@@ -31,6 +31,7 @@ if `dev` needs a new fixture, route that request to `qa`.
 Each agent starts cold. Every prompt must carry the story path, the criterion
 text verbatim, file paths produced so far, and the exact test command. `dev` runs
 on a smaller, faster model: give it one plan step at a time (see `shared.md` §6).
+Label every Agent call as `shared.md` §8 says.
 
 ## 0. Resolve the target
 
@@ -179,6 +180,7 @@ covered by the regression run after it and the check in §5. A refactor that bre
   G6**), set the story to `in-qa`, and invoke `qa` to verify the whole story against its criteria as its agent
   definition describes (fill `## QA`, set `done` or send bugs back). Bugs it
   reports start a new outer cycle for the affected criterion.
+- Once `qa` sets `done`, save the token usage (`shared.md` §8).
 
 ## Gates (stop and ask the operator)
 
@@ -241,5 +243,6 @@ Story <id> <title>: <status>
 Criteria done: k/n  [list: criterion k -> acceptance test path]
 Tests added: <a> acceptance, <u> unit, <i> integration
 Full suite: pass | fail (<failing tests>)  typecheck: pass|fail|skipped  lint: pass|fail|skipped
+Tokens: <the Agent table of usage.mjs>  (only when the story is done)
 Open questions / gates: <gate name, question, where it is recorded>  (or "none")
 ```

@@ -257,3 +257,22 @@ acceptance tests, DSL, drivers, oracle, frozen files, waivers, `.claude/**`) wit
   proves only that the commit was made on the operator's machine, not which agent made it.
 - Role paths (see `human_only` in `roles.yaml`, `config.json` among them) need the human's key whoever holds the seat.
 - Git signs with the repo's `user.signingkey`. When the seat moves, the human switches it to the new holder's key.
+
+## 8. Labels and token usage
+
+Set the `description` of every Agent call made for a story to a label of four parts, separated by single spaces:
+`<story> <batch or criterion> <phase> <step>`. `usage.mjs` groups tokens by it, so use these values and nothing else.
+
+| Part | Value |
+|---|---|
+| story | The three-digit story id, e.g. `008` |
+| batch or criterion | `B2` in `acceptance-tdd-batch`, the criterion id (`1a`) in `acceptance-tdd`, `-` for the whole story |
+| phase and step | `0 criteria` (settling criteria), `A tests`, `A approval`, `B plan`, `B plan-review`, `C step-<N>`, `D verify` |
+
+Examples: `008 B2 C step-3`, `008 1a B plan-review`, `008 - D verify`. A retry keeps the label of the run it repeats, so
+repeated runs show up as retries. A call that fits no step (a question, a framework problem) takes the current phase and
+`question`, e.g. `008 B2 C question`.
+
+When the story is verified, run `node .claude/atdd/scripts/usage.mjs <story> --summary`. It reads Claude Code's
+transcripts on this machine and saves `<paths.stories>/usage/<story>.jsonl`; include that file in the story's last
+commit. If it fails, say so in the report and carry on: it never blocks a story.

@@ -36,6 +36,7 @@ atdd-crew/
         scripts/
           verify-guard.mjs  guard: check + approve-acceptance
           stories.mjs       backlog: check + board + ac NNN
+          usage.mjs         a story's tokens and cost by agent, phase and step, from Claude Code's transcripts
   test/                     node --test files for the guard, stories script and installer
 ```
 

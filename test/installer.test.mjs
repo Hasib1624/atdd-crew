@@ -31,7 +31,7 @@ describe('init', () => {
     const d = target();
     const r = cli('init', d);
     assert.equal(r.status, 0, r.out);
-    for (const f of ['.claude/atdd/config.json', '.claude/atdd/scripts/verify-guard.mjs', '.claude/atdd/scripts/stories.mjs']) assert.ok(existsSync(join(d, f)), f);
+    for (const f of ['.claude/atdd/config.json', '.claude/atdd/scripts/verify-guard.mjs', '.claude/atdd/scripts/stories.mjs', '.claude/atdd/scripts/usage.mjs']) assert.ok(existsSync(join(d, f)), f);
     const s = settings(d);
     assert.deepEqual(s.permissions.deny, ['Edit(.claude/atdd/approved.json)']);
     assert.ok(existsSync(join(d, '.claude/atdd/scripts/seat-hook.mjs')));
