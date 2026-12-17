@@ -127,7 +127,7 @@ Act on its first verdict line:
   stop and give the human the verdict, its reasons and the exact command to run in their
   own terminal (`commands.approve`, plus `--yes` when the listing needs it). Do not try to
   run it yourself: the guard and the seat hook refuse it. Record "recommended by the
-  operator agent (delegate), approved by the operator" under `## Implementation notes`.
+  operator agent (delegate), approved by human" under `## Implementation notes`.
 - `ANSWER`: use it, record it and its cited source under `## Implementation notes`.
 - `ESCALATE`: stop and ask the operator as before; when the operator answers, send the `operator` agent
   the answer so it can update its memory.
@@ -149,7 +149,8 @@ the `approve` command, the orchestrator moves every rejected test out of the rep
 directory, so typecheck, lint and the guard never see it) and has `qa` revert DSL additions only they used. Only approved
 tests go on to planning and `dev`; rejected ones return to `qa` and, once rewritten
 and red again, come back through G7 as a new batch. G7 is a pause, not a block: don't set the story
-`blocked`. Record the approval under `## Implementation notes`.
+`blocked`. Record the approval under `## Implementation notes`, saying who gave it: "approved by human", or "approved by
+agent <name> (in the operator seat)". Never write an agent's approval under the human's name or as plain "operator".
 
 Review checklist to state with the request:
 
@@ -306,7 +307,10 @@ criteria). At the batch's last criterion, before its commit:
    With no open criteria, delete the section.
 3. Commit as §7 says, with the story in the commit.
 
-Then, if criteria are still open or the operator named another story:
+**One story per session.** After phase D, never start another story in this session, in either seat: report, and for the
+stories left give the command `node .claude/atdd/scripts/run-stories.mjs <NNN>...`, which starts a session for each.
+
+Then, if criteria are still open:
 
 - **Human seat:** stop. Report what is done and ask the operator to start a new session with the same command
   (`/acceptance-tdd-batch <story>` or `/acceptance-tdd <story>`).

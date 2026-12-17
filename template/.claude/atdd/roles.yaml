@@ -146,7 +146,7 @@ combined:
     lifts: [orchestrator may_not "run the `approve` command"]
     rules:
       - still brief workers and reviewers; still write no tests or product code
-      - record the approval under `## Implementation notes` as "approved by operator"
+      - record the approval under `## Implementation notes` as "approved by human"
 
   worker_reviewer:
     roles: [worker, reviewer]
@@ -194,7 +194,7 @@ assignments:
           code in the human's terminal, and git never commits them, so CI cannot see them. Tracked hooks (.husky/,
           lefthook.yml) are covered once the human adds them to paths.frozen
         # all blocked by the seat hook; CI's verify-commits requires a human signature for all but git's local files
-      record: 'under `## Implementation notes` as "approved by <agent> (operator)"'
+      record: 'under `## Implementation notes` as "approved by agent <name> (in the operator seat)", never as the human'
       escalate_to: human   # anything in human_only, or no basis in memory/docs
       memory: the agent keeps its own memory of operator decisions and updates it on each human correction
 

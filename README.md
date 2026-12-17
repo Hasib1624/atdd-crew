@@ -44,7 +44,7 @@ An AI agent asked to make a failing test pass will sometimes change the test ins
 | `framework-expert` agent | `.claude/agents/` | Owns your conventions doc, reviews plans |
 | `operator` agent | `.claude/agents/` | Optional stand-in for you at approval gates; learns from your corrections |
 | `roles.yaml`, `config.json` | `.claude/atdd/` | Who may do what; your paths and commands |
-| `verify-guard.mjs`, `stories.mjs`, `seat-hook.mjs`, `usage.mjs` | `.claude/atdd/scripts/` | The freeze, the story board, the per-call permission hook, token usage |
+| `verify-guard.mjs`, `stories.mjs`, `seat-hook.mjs`, `usage.mjs`, `run-stories.mjs` | `.claude/atdd/scripts/` | The freeze, the story board, the per-call permission hook, token usage, one session per story |
 | `atdd.yml`, `atdd-trust.yml` | `.github/workflows/` | Tests on every push; the trust check on every pull request |
 
 The workflow diagrams and the list of gates are in [template/.claude/atdd/README.md](template/.claude/atdd/README.md).
@@ -119,6 +119,7 @@ Fix what `doctor` reports. In Claude Code, run `/acceptance-tdd-batch <story-id>
 |---|---|
 | Build a story test-first | `/acceptance-tdd-batch <story-id>` |
 | Go one criterion at a time | `/acceptance-tdd <story-id>` |
+| Build several stories, a fresh session each, with an agent in the operator seat | `node .claude/atdd/scripts/run-stories.mjs <id>... -- --permission-mode auto`, in your own terminal. Stops at the first story that does not end `done` |
 | Approve tests the crew has shown you | Run the `approve` command in your own terminal (`commands.approve`); add `--yes` when an already-approved file changed |
 | See the backlog | `node .claude/atdd/scripts/stories.mjs board`, which updates the table in `docs/stories/README.md` |
 | Print a story's criteria | `node .claude/atdd/scripts/stories.mjs ac <id>` |
@@ -243,6 +244,7 @@ node .claude/atdd/scripts/verify-guard.mjs check [--strict]
 node .claude/atdd/scripts/verify-guard.mjs approve-acceptance [--yes]   terminal, or the seat agent
 node .claude/atdd/scripts/stories.mjs check | board | ac <id> | archive <id>
 node .claude/atdd/scripts/usage.mjs <id> [--summary]
+node .claude/atdd/scripts/run-stories.mjs <id>... [-- <claude args>]
 ```
 
 ## Configuration

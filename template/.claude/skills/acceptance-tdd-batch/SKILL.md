@@ -23,9 +23,8 @@ smaller model: give it ONE plan step at a time with explicit files and the test 
 make pass, never the whole plan. Label every Agent call as `../acceptance-tdd/shared.md` §8 says,
 and keep the context small as its §9 says (a `Read:` list in each prompt, one batch per session).
 
-Scope is one story. If the operator names several stories, run them
-in order, one at a time, and finish each (phases A–C; D only after the last batch) before the next, starting a new
-session where `shared.md` §9 says so. If
+Scope is one story per session. If the operator names several stories, finish the first (phases A–C; D only after the
+last batch), then give the command for the rest as `shared.md` §9 says. If
 `paths.dsl` has no DSL yet (a fresh codebase), the first story is a
 G0 gate and runs alone before the rest.
 

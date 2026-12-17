@@ -46,6 +46,9 @@ the list leaves out the requirement behind a criterion, find it yourself. Never 
 - **Build what the slice needs.** If the DSL or a driver does not exist yet,
   create the minimal piece this slice needs, nothing more. Batch runs are capped
   as set in `shared.md` §1.
+- **One file per feature.** Every run that reads the DSL or a driver pays for the whole file. Where `paths.dsl` or
+  `paths.drivers` is a folder, put new functions in that feature's file, not in one growing file; read only the files
+  your slice needs. Where it is a single large file, do not split it in a batch: report it to the operator as a chore.
 - **Isolation.** Each test gets its own temp data dir and a free port.
   Fixtures are parallel-safe: build them per test, or share them read-only.
 - **Speed.** A slice's acceptance tests should run within about one minute
